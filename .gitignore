@@ -1,0 +1,35 @@
+# Unreal Engine：自動生成されるフォルダー（ビルドやエディタが毎回作り直す）
+Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+Plugins/**/Binaries/
+Plugins/**/Intermediate/
+
+# Visual Studio / IDE（ソリューションファイルは .uproject から再生成できる）
+.vs/
+.idea/
+.vscode/
+*.sln
+*.slnx
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+
+# ビルドの生成物
+*.pdb
+*.dll
+*.exe
+*.lib
+*.exp
+*.ilk
+
+# 個人用の作業フォルダー（Content Browser の Developers）
+Content/Developers/
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
