@@ -95,6 +95,14 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="0.0", ClampMax="1.0"))
 	float JumpCutMultiplier = 0.5f;
 
+	/** After walking off a ledge (not jumping), a normal jump is still allowed for this long. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="0.0", Units="s"))
+	float CoyoteTime = 0.10f;
+
+	/** A jump press is kept this long and fires as soon as a jump becomes possible (e.g. on landing). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="0.0", Units="s"))
+	float JumpBufferTime = 0.12f;
+
 	/** Draw the movement state and timers at the top left of the screen. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
 	bool bShowDebug = true;
@@ -105,7 +113,11 @@ private:
 	void OnJumpPressed(const FInputActionValue& Value);
 	void OnJumpReleased(const FInputActionValue& Value);
 
+	virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode = 0) override;
+
 	void UpdateFacing(float DeltaSeconds);
+	void UpdateTimers(float DeltaSeconds);
+	void UpdateJumpBuffer();
 	void UpdateGravity();
 	void UpdateJumpCut();
 	void UpdateMoveState();
@@ -126,6 +138,15 @@ private:
 
 	/** True from a jump until it is cut once or starts to fall. */
 	bool bCanCutJump = false;
+
+	/** True from LaunchJump until the movement component has applied the launch. */
+	bool bJumpLaunchPending = false;
+
+	/** Seconds left of coyote time (0 = none). */
+	float CoyoteTimer = 0.f;
+
+	/** Seconds left of the buffered jump press (0 = none). */
+	float JumpBufferTimer = 0.f;
 
 	/** Debug: Z at takeoff and the highest Z reached since, for the "last jump height" readout. */
 	float JumpStartZ = 0.f;

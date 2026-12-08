@@ -110,7 +110,41 @@ void AMockCharacter::OnMoveReleased(const FInputActionValue& Value)
 void AMockCharacter::OnJumpPressed(const FInputActionValue& Value)
 {
 	bJumpHeld = true;
-	TryJump();
+
+	// Raise the buffer and try at once. If nothing is possible now, UpdateJumpBuffer keeps trying until it runs out.
+	JumpBufferTimer = JumpBufferTime;
+	UpdateJumpBuffer();
+}
+
+void AMockCharacter::UpdateJumpBuffer()
+{
+	if (JumpBufferTimer > 0.f && TryJump())
+	{
+		JumpBufferTimer = 0.f;
+	}
+}
+
+void AMockCharacter::UpdateTimers(float DeltaSeconds)
+{
+	CoyoteTimer = FMath::Max(0.f, CoyoteTimer - DeltaSeconds);
+	JumpBufferTimer = FMath::Max(0.f, JumpBufferTimer - DeltaSeconds);
+}
+
+void AMockCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode)
+{
+	Super::OnMovementModeChanged(PrevMovementMode, PreviousCustomMode);
+
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+
+	// Coyote time starts only when walking off a ledge, not when the fall comes from a jump.
+	if (PrevMovementMode == MOVE_Walking && Move->MovementMode == MOVE_Falling && !bJumpLaunchPending)
+	{
+		CoyoteTimer = CoyoteTime;
+	}
+	else if (Move->MovementMode == MOVE_Walking)
+	{
+		CoyoteTimer = 0.f;
+	}
 }
 
 void AMockCharacter::OnJumpReleased(const FInputActionValue& Value)
@@ -121,12 +155,22 @@ void AMockCharacter::OnJumpReleased(const FInputActionValue& Value)
 
 bool AMockCharacter::TryJump()
 {
-	// Jump priority (spec). Step 2 has the first entry only; coyote time, wall jump and double jump come in steps 3-5.
-	if (GetCharacterMovement()->IsMovingOnGround())
+	// Jump priority (spec), checked top to bottom. Wall jump (step 5) and double jump (step 4) are added later.
+	// A launch already waiting to be applied counts as having jumped this frame.
+	if (bJumpLaunchPending)
 	{
+		return false;
+	}
+
+	// 1. On the ground, or in coyote time -> normal jump.
+	if (GetCharacterMovement()->IsMovingOnGround() || CoyoteTimer > 0.f)
+	{
+		CoyoteTimer = 0.f;
 		LaunchJump(JumpHeight);
 		return true;
 	}
+
+	// None possible -> keep the buffer and wait.
 	return false;
 }
 
@@ -139,6 +183,7 @@ void AMockCharacter::LaunchJump(float Height)
 {
 	// v = sqrt(2 * g * h): the jump reaches Height whatever the gravity is set to.
 	const float LaunchSpeed = FMath::Sqrt(2.f * GetBaseGravity() * Height);
+	bJumpLaunchPending = true;
 	LaunchCharacter(FVector(0.f, 0.f, LaunchSpeed), false, true);
 
 	bCanCutJump = true;
@@ -157,6 +202,7 @@ void AMockCharacter::UpdateJumpCut()
 	{
 		return;
 	}
+	bJumpLaunchPending = false;
 
 	if (bCanCutJump)
 	{
@@ -219,11 +265,13 @@ void AMockCharacter::DrawDebug() const
 
 	const FVector Velocity = GetCharacterMovement()->Velocity;
 	const FString Text = FString::Printf(
-		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm"),
+		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s"),
 		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
 		Velocity.X, Velocity.Z,
 		GetCharacterMovement()->GravityScale,
-		LastJumpHeight);
+		LastJumpHeight,
+		CoyoteTimer,
+		JumpBufferTimer);
 
 	// A fixed key with zero duration replaces the same message every frame.
 	GEngine->AddOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()), 0.f, FColor::Green, Text);
@@ -245,7 +293,9 @@ void AMockCharacter::Tick(float DeltaSeconds)
 	}
 
 	UpdateFacing(DeltaSeconds);
+	UpdateTimers(DeltaSeconds);
 	UpdateJumpCut();
+	UpdateJumpBuffer();
 	UpdateGravity();
 	UpdateMoveState();
 	DrawDebug();
