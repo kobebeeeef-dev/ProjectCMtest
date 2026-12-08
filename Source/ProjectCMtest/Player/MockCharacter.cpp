@@ -1,7 +1,9 @@
 #include "Player/MockCharacter.h"
 
 #include "Camera/CameraTypes.h"
+#include "CollisionQueryParams.h"
 #include "Components/CapsuleComponent.h"
+#include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EnhancedInputComponent.h"
@@ -10,6 +12,12 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputActionValue.h"
+
+namespace
+{
+	/** Actors with this tag are never treated as walls for wall slide and wall jump. */
+	const FName NoWallJumpTag(TEXT("NoWallJump"));
+}
 
 AMockCharacter::AMockCharacter()
 {
@@ -129,6 +137,110 @@ void AMockCharacter::UpdateTimers(float DeltaSeconds)
 {
 	CoyoteTimer = FMath::Max(0.f, CoyoteTimer - DeltaSeconds);
 	JumpBufferTimer = FMath::Max(0.f, JumpBufferTimer - DeltaSeconds);
+	WallCoyoteTimer = FMath::Max(0.f, WallCoyoteTimer - DeltaSeconds);
+	WallJumpLockTimer = FMath::Max(0.f, WallJumpLockTimer - DeltaSeconds);
+}
+
+bool AMockCharacter::SweepForWall(float Direction, FHitResult& OutHit) const
+{
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	const float Radius = Capsule->GetScaledCapsuleRadius();
+	const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+
+	// A slightly smaller capsule, so a wall we are already touching is hit by the sweep rather than overlapped at the start.
+	const float Shrink = 1.f;
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius - Shrink, HalfHeight - 5.f);
+
+	const FVector Start = GetActorLocation();
+	const FVector End = Start + FVector(Direction * (WallCheckDistance + Shrink), 0.f, 0.f);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(MockWallCheck), false, this);
+	FCollisionResponseParams ResponseParams;
+	Capsule->InitSweepCollisionParams(Params, ResponseParams);
+
+	if (!GetWorld()->SweepSingleByChannel(OutHit, Start, End, FQuat::Identity, Capsule->GetCollisionObjectType(), Shape, Params, ResponseParams))
+	{
+		return false;
+	}
+	if (OutHit.bStartPenetrating)
+	{
+		return false;
+	}
+
+	// A wall: nearly vertical (|normal Z| < 0.3) and facing back at us.
+	const FVector Normal = OutHit.ImpactNormal;
+	if (FMath::Abs(Normal.Z) >= 0.3f || Normal.X * Direction >= 0.f)
+	{
+		return false;
+	}
+
+	const AActor* HitActor = OutHit.GetActor();
+	return !(HitActor && HitActor->ActorHasTag(NoWallJumpTag));
+}
+
+void AMockCharacter::UpdateWallCheck()
+{
+	WallSide = 0.f;
+
+	// Walls are only looked for in the air.
+	if (!GetCharacterMovement()->IsFalling())
+	{
+		return;
+	}
+
+	FHitResult HitPlus;
+	FHitResult HitMinus;
+	const bool bWallPlus = SweepForWall(1.f, HitPlus);
+	const bool bWallMinus = SweepForWall(-1.f, HitMinus);
+
+	if (bWallPlus && bWallMinus)
+	{
+		// Walls on both sides: take the one being pushed toward, else the one being faced.
+		const float Preferred = MoveDirection != 0.f ? MoveDirection : FacingDirection;
+		WallSide = Preferred > 0.f ? 1.f : -1.f;
+	}
+	else if (bWallPlus)
+	{
+		WallSide = 1.f;
+	}
+	else if (bWallMinus)
+	{
+		WallSide = -1.f;
+	}
+
+	if (bShowDebug)
+	{
+		const FVector Center = GetActorLocation();
+		const float Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + WallCheckDistance;
+		DrawDebugLine(GetWorld(), Center, Center + FVector(Reach, 0.f, 0.f), bWallPlus ? FColor::Green : FColor::Red, false, -1.f, 0, 2.f);
+		DrawDebugLine(GetWorld(), Center, Center - FVector(Reach, 0.f, 0.f), bWallMinus ? FColor::Green : FColor::Red, false, -1.f, 0, 2.f);
+	}
+}
+
+void AMockCharacter::UpdateWallSlide()
+{
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+
+	// Slide: in the air, not rising, against a wall, pushing toward it (and not in the wall jump input lock).
+	const bool bSlideNow = Move->IsFalling()
+		&& Move->Velocity.Z <= 0.f
+		&& WallSide != 0.f
+		&& MoveDirection == WallSide
+		&& WallJumpLockTimer <= 0.f;
+
+	if (bSlideNow)
+	{
+		LastWallSide = WallSide;
+		// The model faces the wall while sliding.
+		FacingDirection = WallSide;
+	}
+	else if (bWallSliding)
+	{
+		// The slide just ended (not by a wall jump, which clears bWallSliding itself): a wall jump is still allowed briefly.
+		WallCoyoteTimer = WallCoyoteTime;
+	}
+
+	bWallSliding = bSlideNow;
 }
 
 void AMockCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode)
@@ -147,6 +259,8 @@ void AMockCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8
 		// Landed.
 		CoyoteTimer = 0.f;
 		AirJumpsRemaining = MaxAirJumps;
+		WallCoyoteTimer = 0.f;
+		bWallSliding = false;
 	}
 }
 
@@ -158,7 +272,7 @@ void AMockCharacter::OnJumpReleased(const FInputActionValue& Value)
 
 bool AMockCharacter::TryJump()
 {
-	// Jump priority (spec), checked top to bottom. Wall jump (step 5) goes between 1 and 3.
+	// Jump priority (spec), checked top to bottom.
 	// A launch already waiting to be applied counts as having jumped this frame.
 	if (bJumpLaunchPending)
 	{
@@ -170,6 +284,23 @@ bool AMockCharacter::TryJump()
 	{
 		CoyoteTimer = 0.f;
 		LaunchJump(JumpHeight);
+		return true;
+	}
+
+	// 2. A wall is detected (input direction does not matter), or the wall coyote time is running -> wall jump.
+	if (WallSide != 0.f || WallCoyoteTimer > 0.f)
+	{
+		const float AwayFromWall = WallSide != 0.f ? -WallSide : -LastWallSide;
+		StartJumpLaunch(FVector(AwayFromWall * WallJumpVelocityX, 0.f, WallJumpVelocityZ), true);
+
+		bWallSliding = false;
+		WallCoyoteTimer = 0.f;
+		WallJumpLockTimer = WallJumpInputLockTime;
+		WallJumpDirection = AwayFromWall;
+		// The model faces away from the wall.
+		FacingDirection = AwayFromWall;
+		// A wall jump restores the air jumps; the same wall may be climbed again and again.
+		AirJumpsRemaining = MaxAirJumps;
 		return true;
 	}
 
@@ -194,9 +325,15 @@ void AMockCharacter::LaunchJump(float Height)
 {
 	// v = sqrt(2 * g * h): the jump reaches Height whatever the gravity is set to.
 	const float LaunchSpeed = FMath::Sqrt(2.f * GetBaseGravity() * Height);
-	bJumpLaunchPending = true;
-	LaunchCharacter(FVector(0.f, 0.f, LaunchSpeed), false, true);
+	StartJumpLaunch(FVector(0.f, 0.f, LaunchSpeed), false);
+}
 
+void AMockCharacter::StartJumpLaunch(const FVector& LaunchVelocity, bool bXYOverride)
+{
+	bJumpLaunchPending = true;
+	LaunchCharacter(LaunchVelocity, bXYOverride, true);
+
+	// The variable jump applies to every jump (normal, double, wall), once each.
 	bCanCutJump = true;
 
 	bTrackingJump = true;
@@ -243,14 +380,15 @@ void AMockCharacter::UpdateGravity()
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 
-	// Stronger gravity on the way down (wall slide is excluded from step 5).
-	const bool bFalling = Move->IsFalling() && Move->Velocity.Z < 0.f;
+	// Stronger gravity on the way down, except during a wall slide.
+	const bool bFalling = Move->IsFalling() && Move->Velocity.Z < 0.f && !bWallSliding;
 	Move->GravityScale = bFalling ? BaseGravityScale * FallGravityMultiplier : BaseGravityScale;
 
-	// Fall speed cap.
-	if (Move->Velocity.Z < -MaxFallSpeed)
+	// Fall speed cap (much lower while wall sliding).
+	const float FallCap = bWallSliding ? WallSlideMaxFallSpeed : MaxFallSpeed;
+	if (Move->Velocity.Z < -FallCap)
 	{
-		Move->Velocity.Z = -MaxFallSpeed;
+		Move->Velocity.Z = -FallCap;
 	}
 }
 
@@ -260,6 +398,10 @@ void AMockCharacter::UpdateMoveState()
 	if (Move->IsMovingOnGround() && Move->PendingLaunchVelocity.IsZero())
 	{
 		MoveState = EMoveState::Grounded;
+	}
+	else if (bWallSliding)
+	{
+		MoveState = EMoveState::WallSlide;
 	}
 	else
 	{
@@ -276,14 +418,17 @@ void AMockCharacter::DrawDebug() const
 
 	const FVector Velocity = GetCharacterMovement()->Velocity;
 	const FString Text = FString::Printf(
-		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d"),
+		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s"),
 		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
 		Velocity.X, Velocity.Z,
 		GetCharacterMovement()->GravityScale,
 		LastJumpHeight,
 		CoyoteTimer,
 		JumpBufferTimer,
-		AirJumpsRemaining, MaxAirJumps);
+		AirJumpsRemaining, MaxAirJumps,
+		WallSide > 0.f ? TEXT("+X") : (WallSide < 0.f ? TEXT("-X") : TEXT("none")),
+		WallCoyoteTimer,
+		WallJumpLockTimer);
 
 	// A fixed key with zero duration replaces the same message every frame.
 	GEngine->AddOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()), 0.f, FColor::Green, Text);
@@ -297,15 +442,24 @@ void AMockCharacter::Tick(float DeltaSeconds)
 	// IA_Move +1 = screen right = world +X (the camera looks from +Y toward -Y).
 	MoveDirection = FMath::Abs(MoveInputRaw) > InputDeadzone ? FMath::Sign(MoveInputRaw) : 0.f;
 
-	if (MoveDirection != 0.f)
+	UpdateTimers(DeltaSeconds);
+	UpdateWallCheck();
+
+	if (WallJumpLockTimer > 0.f)
+	{
+		// Right after a wall jump the input is ignored: keep pushing away from the wall so the jump keeps its push.
+		AddMovementInput(FVector::ForwardVector, WallJumpDirection);
+		FacingDirection = WallJumpDirection;
+	}
+	else if (MoveDirection != 0.f)
 	{
 		// The move direction switches at once; only the model's turn is interpolated.
 		AddMovementInput(FVector::ForwardVector, MoveDirection);
 		FacingDirection = MoveDirection;
 	}
 
+	UpdateWallSlide();
 	UpdateFacing(DeltaSeconds);
-	UpdateTimers(DeltaSeconds);
 	UpdateJumpCut();
 	UpdateJumpBuffer();
 	UpdateGravity();

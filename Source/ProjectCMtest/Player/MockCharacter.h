@@ -111,6 +111,30 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="0"))
 	int32 MaxAirJumps = 1;
 
+	/** Wall check reach beyond the capsule radius, to the left and right, while in the air. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Wall", meta=(ClampMin="0.0", Units="cm"))
+	float WallCheckDistance = 8.f;
+
+	/** Fall speed cap while wall sliding. The 1.5x fall gravity does not apply during a slide. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Wall", meta=(ClampMin="0.0", Units="cm/s"))
+	float WallSlideMaxFallSpeed = 250.f;
+
+	/** Wall jump sets the velocity to (wall normal X * this, 0, WallJumpVelocityZ). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Wall", meta=(ClampMin="0.0", Units="cm/s"))
+	float WallJumpVelocityX = 600.f;
+
+	/** Upward speed of the wall jump. 800 gives about 160 cm under the base gravity. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Wall", meta=(ClampMin="0.0", Units="cm/s"))
+	float WallJumpVelocityZ = 800.f;
+
+	/** After a wall jump, horizontal input is ignored this long; the character keeps moving away from the wall. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Wall", meta=(ClampMin="0.0", Units="s"))
+	float WallJumpInputLockTime = 0.15f;
+
+	/** A wall jump is still allowed this long after a wall slide ends. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Wall", meta=(ClampMin="0.0", Units="s"))
+	float WallCoyoteTime = 0.08f;
+
 	/** Draw the movement state and timers at the top left of the screen. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
 	bool bShowDebug = true;
@@ -123,6 +147,8 @@ private:
 
 	virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode = 0) override;
 
+	void UpdateWallCheck();
+	void UpdateWallSlide();
 	void UpdateFacing(float DeltaSeconds);
 	void UpdateTimers(float DeltaSeconds);
 	void UpdateJumpBuffer();
@@ -136,6 +162,12 @@ private:
 
 	/** Launches straight up with the speed that reaches Height under the base gravity. */
 	void LaunchJump(float Height);
+
+	/** Common start of every jump: launch, allow one jump cut, start height tracking. */
+	void StartJumpLaunch(const FVector& LaunchVelocity, bool bXYOverride);
+
+	/** Sweeps the capsule toward Direction (+1 / -1 in X). True if it hits a wall that allows wall jumps. */
+	bool SweepForWall(float Direction, FHitResult& OutHit) const;
 
 	/** Base gravity in cm/s^2 (positive), from the world gravity and BaseGravityScale. */
 	float GetBaseGravity() const;
@@ -158,6 +190,21 @@ private:
 
 	/** Air jumps left before landing. */
 	int32 AirJumpsRemaining = 0;
+
+	/** Side of the wall found this tick: +1 = wall at +X, -1 = wall at -X, 0 = none (or on the ground). */
+	float WallSide = 0.f;
+
+	bool bWallSliding = false;
+
+	/** Side of the last wall slid on, used by the wall coyote time. */
+	float LastWallSide = 0.f;
+
+	/** Seconds left in which a wall jump is still allowed after a slide ended. */
+	float WallCoyoteTimer = 0.f;
+
+	/** Seconds left of the post-wall-jump input lock, and the direction to keep moving. */
+	float WallJumpLockTimer = 0.f;
+	float WallJumpDirection = 0.f;
 
 	/** Debug: Z at takeoff and the highest Z reached since, for the "last jump height" readout. */
 	float JumpStartZ = 0.f;
