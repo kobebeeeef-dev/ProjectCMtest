@@ -1,0 +1,95 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Camera/SideCameraParams.h"
+#include "SideScrollCamera.generated.h"
+
+class UCameraComponent;
+class AMockCharacter;
+
+/**
+ * Side-scrolling camera, a separate actor (no spring arm, so walls and background never push it).
+ * Every tick it computes a focus point from the target character and places the camera
+ * Distance back from it, looking toward -Y (yaw -90) plus the pitch and yaw offset.
+ * The game mode spawns it and makes it the view target.
+ */
+UCLASS()
+class PROJECTCMTEST_API ASideScrollCamera : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ASideScrollCamera();
+
+	virtual void Tick(float DeltaSeconds) override;
+
+	/** Starts following Character and jumps straight to its framing (no interpolation on the first frame). */
+	UFUNCTION(BlueprintCallable, Category="Camera")
+	void SetTarget(AMockCharacter* Character);
+
+protected:
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Camera")
+	TObjectPtr<UCameraComponent> Camera;
+
+	/** Framing used outside camera zones. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Camera")
+	FSideCameraParams BaseParams;
+
+	/** Horizontal follow speed (FInterpTo). Higher follows more tightly. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Camera", meta=(ClampMin="0.0"))
+	float FollowSpeedX = 6.f;
+
+	/** Vertical follow speed (FInterpTo), used only while the character is on the ground. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Camera", meta=(ClampMin="0.0"))
+	float FollowSpeedZ = 4.f;
+
+	/** Seconds for the look-ahead to move to the other side after a turn. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Camera", meta=(ClampMin="0.01", Units="s"))
+	float LookAheadSwitchTime = 0.5f;
+
+	/** In the air the followed Z stays put, unless the character gets within this fraction of the screen height from the top or bottom edge. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Camera", meta=(ClampMin="0.0", ClampMax="0.49"))
+	float ScreenEdgeMargin = 0.25f;
+
+	/** Look up/down: the key must be held this long before the camera moves. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(ClampMin="0.0", Units="s"))
+	float LookCameraDelay = 0.25f;
+
+	/** Look up: the focus point rises this much. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(Units="cm"))
+	float LookUpOffset = 250.f;
+
+	/** Look down: the focus point moves this much (negative = down). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(Units="cm"))
+	float LookDownOffset = -300.f;
+
+	/** Seconds for the look offset to blend in, and to blend back out. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(ClampMin="0.01", Units="s"))
+	float LookBlendTime = 0.3f;
+
+private:
+	void UpdateLookOffset(float DeltaSeconds);
+	void ApplyView();
+
+	/** Half the visible height (cm) at the focus distance, from the FOV and the viewport aspect ratio. */
+	float GetHalfViewHeight(const FSideCameraParams& Params) const;
+
+	TWeakObjectPtr<AMockCharacter> Target;
+
+	/** Framing in use. Equal to BaseParams until camera zones exist (step 9). */
+	FSideCameraParams CurrentParams;
+
+	/** Followed X and Z (before look-ahead, height offset and look offset). */
+	float TrackedX = 0.f;
+	float TrackedZ = 0.f;
+
+	/** Current look-ahead in X (moves between -LookAhead and +LookAhead). */
+	float LookAheadX = 0.f;
+
+	/** Look offset: current value, and the ease from BlendFrom to BlendTo. */
+	float LookOffset = 0.f;
+	float LookBlendFrom = 0.f;
+	float LookBlendTo = 0.f;
+	float LookBlendElapsed = 0.f;
+};

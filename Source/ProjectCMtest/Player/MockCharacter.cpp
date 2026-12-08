@@ -1,6 +1,5 @@
 #include "Player/MockCharacter.h"
 
-#include "Camera/CameraTypes.h"
 #include "CollisionQueryParams.h"
 #include "Components/CapsuleComponent.h"
 #include "DrawDebugHelpers.h"
@@ -607,7 +606,7 @@ void AMockCharacter::DrawDebug() const
 
 	const FVector Velocity = GetCharacterMovement()->Velocity;
 	const FString Text = FString::Printf(
-		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s\nAir dashes: %d / %d  dash cooldown: %.2f s  dash buffer: %.2f s\nLook: %.2f  drop through: %.2f s"),
+		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s\nAir dashes: %d / %d  dash cooldown: %.2f s  dash buffer: %.2f s\nLook: input %.2f  direction %.0f  held %.2f s  drop through: %.2f s"),
 		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
 		Velocity.X, Velocity.Z,
 		GetCharacterMovement()->GravityScale,
@@ -622,6 +621,8 @@ void AMockCharacter::DrawDebug() const
 		DashCooldownTimer,
 		DashBufferTimer,
 		LookInputRaw,
+		LookDirection,
+		LookHeldTime,
 		DropThroughTimer);
 
 	// A fixed key with zero duration replaces the same message every frame.
@@ -679,6 +680,7 @@ void AMockCharacter::Tick(float DeltaSeconds)
 	}
 
 	UpdateMoveState();
+	UpdateLook(DeltaSeconds);
 	DrawDebug();
 }
 
@@ -691,14 +693,12 @@ void AMockCharacter::UpdateFacing(float DeltaSeconds)
 	SetActorRotation(FRotator(0.f, CurrentYaw, 0.f));
 }
 
-void AMockCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+void AMockCharacter::UpdateLook(float DeltaSeconds)
 {
-	// TEMPORARY side view for steps 1-7. Replaced by ASideScrollCamera in step 8 (the game mode will set it as the view target).
-	// Same framing as the spec's base settings: distance 1200, height +100, pitch -5, FOV 50. No follow lag or look-ahead.
-	// The camera sits at +Y and looks toward -Y (yaw -90), so +X shows as screen right.
-	const FRotator ViewRotation(-5.f, -90.f, 0.f);
-	const FVector Focus = GetActorLocation() + FVector(0.f, 0.f, 100.f);
-	OutResult.Location = Focus - ViewRotation.Vector() * 1200.f;
-	OutResult.Rotation = ViewRotation;
-	OutResult.FOV = 50.f;
+	// Look up/down only while standing on the ground: no horizontal input, no dash, not taking off.
+	const bool bCanLook = MoveState == EMoveState::Grounded && MoveDirection == 0.f && !bDashing;
+	const float NewDirection = bCanLook && FMath::Abs(LookInputRaw) > LookInputThreshold ? FMath::Sign(LookInputRaw) : 0.f;
+
+	LookHeldTime = NewDirection != 0.f && NewDirection == LookDirection ? LookHeldTime + DeltaSeconds : 0.f;
+	LookDirection = NewDirection;
 }

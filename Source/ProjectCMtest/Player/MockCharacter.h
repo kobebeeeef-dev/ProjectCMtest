@@ -34,7 +34,6 @@ public:
 	AMockCharacter();
 
 	virtual void Tick(float DeltaSeconds) override;
-	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 
 	/** +1 = facing +X (screen right, the direction of travel), -1 = facing -X (screen left). */
 	UFUNCTION(BlueprintPure, Category="Mock")
@@ -50,6 +49,18 @@ public:
 	/** True for DropThroughTime after S + Space on a one-way platform. One-way platforms do not block while this is true. */
 	UFUNCTION(BlueprintPure, Category="Mock")
 	bool IsDroppingThrough() const { return DropThroughTimer > 0.f; }
+
+	/** Look up/down: +1 = up (W), -1 = down (S), 0 = none. Only on the ground, with no horizontal input and no dash. For the head turn in the animation blueprint and the camera. */
+	UFUNCTION(BlueprintPure, Category="Mock")
+	float GetLookDirection() const { return LookDirection; }
+
+	/** Seconds the current look direction has been held (0 when not looking). The camera moves after LookCameraDelay. */
+	UFUNCTION(BlueprintPure, Category="Mock")
+	float GetLookHeldTime() const { return LookHeldTime; }
+
+	/** Head pitch for the animation blueprint: LookDirection * LookHeadPitch degrees. */
+	UFUNCTION(BlueprintPure, Category="Mock")
+	float GetLookHeadPitchAngle() const { return LookDirection * LookHeadPitch; }
 
 protected:
 	virtual void BeginPlay() override;
@@ -171,6 +182,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(ClampMin="0.0", ClampMax="0.95"))
 	float LookInputThreshold = 0.5f;
 
+	/** How far the head turns up or down while looking (used by the animation blueprint). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(ClampMin="0.0", ClampMax="90.0", Units="deg"))
+	float LookHeadPitch = 25.f;
+
 	/** After S + Space on a one-way platform, one-way platforms are ignored this long. Leaving it this way gives no coyote time. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|OneWay", meta=(ClampMin="0.0", Units="s"))
 	float DropThroughTime = 0.25f;
@@ -282,6 +297,12 @@ private:
 
 	/** Raw value of IA_Look (+1 = up, -1 = down). */
 	float LookInputRaw = 0.f;
+
+	/** See GetLookDirection and GetLookHeldTime. */
+	float LookDirection = 0.f;
+	float LookHeldTime = 0.f;
+
+	void UpdateLook(float DeltaSeconds);
 
 	/** Raw value of IA_Move. */
 	float MoveInputRaw = 0.f;
