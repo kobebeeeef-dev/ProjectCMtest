@@ -103,6 +103,14 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="0.0", Units="s"))
 	float JumpBufferTime = 0.12f;
 
+	/** Height of the double jump (button held). Same as JumpHeight by default. It overrides Velocity.Z, so it also stops a fall. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="1.0", Units="cm"))
+	float DoubleJumpHeight = 200.f;
+
+	/** Jumps allowed in the air before landing. Restored on landing (and by a wall jump from step 5). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="0"))
+	int32 MaxAirJumps = 1;
+
 	/** Draw the movement state and timers at the top left of the screen. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
 	bool bShowDebug = true;
@@ -147,6 +155,9 @@ private:
 
 	/** Seconds left of the buffered jump press (0 = none). */
 	float JumpBufferTimer = 0.f;
+
+	/** Air jumps left before landing. */
+	int32 AirJumpsRemaining = 0;
 
 	/** Debug: Z at takeoff and the highest Z reached since, for the "last jump height" readout. */
 	float JumpStartZ = 0.f;

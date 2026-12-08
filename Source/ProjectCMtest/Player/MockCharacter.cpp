@@ -58,6 +58,7 @@ void AMockCharacter::BeginPlay()
 	SetActorRotation(FRotator(0.f, CurrentYaw, 0.f));
 
 	GetCharacterMovement()->GravityScale = BaseGravityScale;
+	AirJumpsRemaining = MaxAirJumps;
 }
 
 void AMockCharacter::NotifyControllerChanged()
@@ -143,7 +144,9 @@ void AMockCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8
 	}
 	else if (Move->MovementMode == MOVE_Walking)
 	{
+		// Landed.
 		CoyoteTimer = 0.f;
+		AirJumpsRemaining = MaxAirJumps;
 	}
 }
 
@@ -155,7 +158,7 @@ void AMockCharacter::OnJumpReleased(const FInputActionValue& Value)
 
 bool AMockCharacter::TryJump()
 {
-	// Jump priority (spec), checked top to bottom. Wall jump (step 5) and double jump (step 4) are added later.
+	// Jump priority (spec), checked top to bottom. Wall jump (step 5) goes between 1 and 3.
 	// A launch already waiting to be applied counts as having jumped this frame.
 	if (bJumpLaunchPending)
 	{
@@ -167,6 +170,14 @@ bool AMockCharacter::TryJump()
 	{
 		CoyoteTimer = 0.f;
 		LaunchJump(JumpHeight);
+		return true;
+	}
+
+	// 3. Air jumps left -> double jump at once (does not wait for landing). Also usable after walking off a ledge.
+	if (AirJumpsRemaining > 0)
+	{
+		--AirJumpsRemaining;
+		LaunchJump(DoubleJumpHeight);
 		return true;
 	}
 
@@ -265,13 +276,14 @@ void AMockCharacter::DrawDebug() const
 
 	const FVector Velocity = GetCharacterMovement()->Velocity;
 	const FString Text = FString::Printf(
-		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s"),
+		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d"),
 		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
 		Velocity.X, Velocity.Z,
 		GetCharacterMovement()->GravityScale,
 		LastJumpHeight,
 		CoyoteTimer,
-		JumpBufferTimer);
+		JumpBufferTimer,
+		AirJumpsRemaining, MaxAirJumps);
 
 	// A fixed key with zero duration replaces the same message every frame.
 	GEngine->AddOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()), 0.f, FColor::Green, Text);
