@@ -9,6 +9,7 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
+#include "Gameplay/OneWayPlatform.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputActionValue.h"
@@ -108,6 +109,12 @@ void AMockCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 		{
 			Input->BindAction(DashAction, ETriggerEvent::Triggered, this, &AMockCharacter::OnDashPressed);
 		}
+		if (LookAction)
+		{
+			Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AMockCharacter::OnLook);
+			Input->BindAction(LookAction, ETriggerEvent::Completed, this, &AMockCharacter::OnLookReleased);
+			Input->BindAction(LookAction, ETriggerEvent::Canceled, this, &AMockCharacter::OnLookReleased);
+		}
 	}
 }
 
@@ -121,6 +128,38 @@ void AMockCharacter::OnMoveReleased(const FInputActionValue& Value)
 	MoveInputRaw = 0.f;
 }
 
+void AMockCharacter::OnLook(const FInputActionValue& Value)
+{
+	LookInputRaw = Value.Get<float>();
+}
+
+void AMockCharacter::OnLookReleased(const FInputActionValue& Value)
+{
+	LookInputRaw = 0.f;
+}
+
+bool AMockCharacter::TryDropThrough()
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bDashing || !Move->IsMovingOnGround())
+	{
+		return false;
+	}
+
+	AOneWayPlatform* Platform = Cast<AOneWayPlatform>(Move->CurrentFloor.HitResult.GetActor());
+	if (!Platform)
+	{
+		return false;
+	}
+
+	// Set the timer before the mode change, so OnMovementModeChanged starts no coyote time.
+	DropThroughTimer = DropThroughTime;
+	// Ignore the platform from this very frame (the platform's own tick may already have run).
+	GetCapsuleComponent()->IgnoreActorWhenMoving(Platform, true);
+	Move->SetMovementMode(MOVE_Falling);
+	return true;
+}
+
 void AMockCharacter::OnJumpPressed(const FInputActionValue& Value)
 {
 	bJumpHeld = true;
@@ -129,6 +168,13 @@ void AMockCharacter::OnJumpPressed(const FInputActionValue& Value)
 	if (bDashing)
 	{
 		bJumpQueuedAfterDash = true;
+		return;
+	}
+
+	// S + Space (down + jump) on a one-way platform drops through it instead of jumping.
+	if (LookInputRaw < -LookInputThreshold && TryDropThrough())
+	{
+		JumpBufferTimer = 0.f;
 		return;
 	}
 
@@ -152,6 +198,7 @@ void AMockCharacter::UpdateTimers(float DeltaSeconds)
 	WallCoyoteTimer = FMath::Max(0.f, WallCoyoteTimer - DeltaSeconds);
 	WallJumpLockTimer = FMath::Max(0.f, WallJumpLockTimer - DeltaSeconds);
 	DashBufferTimer = FMath::Max(0.f, DashBufferTimer - DeltaSeconds);
+	DropThroughTimer = FMath::Max(0.f, DropThroughTimer - DeltaSeconds);
 	if (!bDashing)
 	{
 		DashCooldownTimer = FMath::Max(0.f, DashCooldownTimer - DeltaSeconds);
@@ -270,8 +317,8 @@ void AMockCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8
 
 	const UCharacterMovementComponent* Move = GetCharacterMovement();
 
-	// Coyote time starts only when walking off a ledge, not when the fall comes from a jump.
-	if (PrevMovementMode == MOVE_Walking && Move->MovementMode == MOVE_Falling && !bJumpLaunchPending)
+	// Coyote time starts only when walking off a ledge, not when the fall comes from a jump or a drop through a one-way platform.
+	if (PrevMovementMode == MOVE_Walking && Move->MovementMode == MOVE_Falling && !bJumpLaunchPending && DropThroughTimer <= 0.f)
 	{
 		CoyoteTimer = CoyoteTime;
 	}
@@ -560,7 +607,7 @@ void AMockCharacter::DrawDebug() const
 
 	const FVector Velocity = GetCharacterMovement()->Velocity;
 	const FString Text = FString::Printf(
-		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s\nAir dashes: %d / %d  dash cooldown: %.2f s  dash buffer: %.2f s"),
+		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s\nAir dashes: %d / %d  dash cooldown: %.2f s  dash buffer: %.2f s\nLook: %.2f  drop through: %.2f s"),
 		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
 		Velocity.X, Velocity.Z,
 		GetCharacterMovement()->GravityScale,
@@ -573,7 +620,9 @@ void AMockCharacter::DrawDebug() const
 		WallJumpLockTimer,
 		AirDashesRemaining, MaxAirDashes,
 		DashCooldownTimer,
-		DashBufferTimer);
+		DashBufferTimer,
+		LookInputRaw,
+		DropThroughTimer);
 
 	// A fixed key with zero duration replaces the same message every frame.
 	GEngine->AddOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()), 0.f, FColor::Green, Text);

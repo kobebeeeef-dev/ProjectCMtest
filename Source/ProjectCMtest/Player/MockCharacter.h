@@ -47,6 +47,10 @@ public:
 	UFUNCTION(BlueprintPure, Category="Mock")
 	EMoveState GetMoveState() const { return MoveState; }
 
+	/** True for DropThroughTime after S + Space on a one-way platform. One-way platforms do not block while this is true. */
+	UFUNCTION(BlueprintPure, Category="Mock")
+	bool IsDroppingThrough() const { return DropThroughTimer > 0.f; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void NotifyControllerChanged() override;
@@ -68,6 +72,10 @@ protected:
 	/** Digital, on press: Left Shift, gamepad right shoulder. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
 	TObjectPtr<UInputAction> DashAction;
+
+	/** 1D axis: W/S, Up/Down, left stick Y, D-pad up/down. +1 = up, -1 = down. Down + jump on a one-way platform drops through it. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
+	TObjectPtr<UInputAction> LookAction;
 
 	// ---- Tuning ----
 
@@ -159,6 +167,14 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Dash", meta=(ClampMin="0"))
 	int32 MaxAirDashes = 1;
 
+	/** Up/down input above this absolute value counts as pressed (look up/down, drop through). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(ClampMin="0.0", ClampMax="0.95"))
+	float LookInputThreshold = 0.5f;
+
+	/** After S + Space on a one-way platform, one-way platforms are ignored this long. Leaving it this way gives no coyote time. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|OneWay", meta=(ClampMin="0.0", Units="s"))
+	float DropThroughTime = 0.25f;
+
 	/** Draw the movement state and timers at the top left of the screen. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
 	bool bShowDebug = true;
@@ -169,6 +185,11 @@ private:
 	void OnJumpPressed(const FInputActionValue& Value);
 	void OnJumpReleased(const FInputActionValue& Value);
 	void OnDashPressed(const FInputActionValue& Value);
+	void OnLook(const FInputActionValue& Value);
+	void OnLookReleased(const FInputActionValue& Value);
+
+	/** On the ground on a one-way platform: start falling through it. Returns true if a drop started. */
+	bool TryDropThrough();
 
 	/** Starts a dash if possible. Returns true if one started. */
 	bool TryDash();
@@ -255,6 +276,12 @@ private:
 	float JumpPeakZ = 0.f;
 	bool bTrackingJump = false;
 	float LastJumpHeight = 0.f;
+
+	/** Seconds left of the drop through a one-way platform (0 = not dropping). */
+	float DropThroughTimer = 0.f;
+
+	/** Raw value of IA_Look (+1 = up, -1 = down). */
+	float LookInputRaw = 0.f;
 
 	/** Raw value of IA_Move. */
 	float MoveInputRaw = 0.f;
