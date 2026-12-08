@@ -2,6 +2,8 @@
 
 #include "Camera/CameraTypes.h"
 #include "Components/CapsuleComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
@@ -54,6 +56,8 @@ void AMockCharacter::BeginPlay()
 	FacingDirection = GetActorForwardVector().X < 0.f ? -1.f : 1.f;
 	CurrentYaw = FacingDirection > 0.f ? 0.f : 180.f;
 	SetActorRotation(FRotator(0.f, CurrentYaw, 0.f));
+
+	GetCharacterMovement()->GravityScale = BaseGravityScale;
 }
 
 void AMockCharacter::NotifyControllerChanged()
@@ -84,6 +88,12 @@ void AMockCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 			Input->BindAction(MoveAction, ETriggerEvent::Completed, this, &AMockCharacter::OnMoveReleased);
 			Input->BindAction(MoveAction, ETriggerEvent::Canceled, this, &AMockCharacter::OnMoveReleased);
 		}
+		if (JumpAction)
+		{
+			Input->BindAction(JumpAction, ETriggerEvent::Started, this, &AMockCharacter::OnJumpPressed);
+			Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &AMockCharacter::OnJumpReleased);
+			Input->BindAction(JumpAction, ETriggerEvent::Canceled, this, &AMockCharacter::OnJumpReleased);
+		}
 	}
 }
 
@@ -95,6 +105,128 @@ void AMockCharacter::OnMove(const FInputActionValue& Value)
 void AMockCharacter::OnMoveReleased(const FInputActionValue& Value)
 {
 	MoveInputRaw = 0.f;
+}
+
+void AMockCharacter::OnJumpPressed(const FInputActionValue& Value)
+{
+	bJumpHeld = true;
+	TryJump();
+}
+
+void AMockCharacter::OnJumpReleased(const FInputActionValue& Value)
+{
+	// The cut itself happens in UpdateJumpCut, after the launch has been applied to the velocity.
+	bJumpHeld = false;
+}
+
+bool AMockCharacter::TryJump()
+{
+	// Jump priority (spec). Step 2 has the first entry only; coyote time, wall jump and double jump come in steps 3-5.
+	if (GetCharacterMovement()->IsMovingOnGround())
+	{
+		LaunchJump(JumpHeight);
+		return true;
+	}
+	return false;
+}
+
+float AMockCharacter::GetBaseGravity() const
+{
+	return FMath::Abs(GetWorld()->GetGravityZ()) * BaseGravityScale;
+}
+
+void AMockCharacter::LaunchJump(float Height)
+{
+	// v = sqrt(2 * g * h): the jump reaches Height whatever the gravity is set to.
+	const float LaunchSpeed = FMath::Sqrt(2.f * GetBaseGravity() * Height);
+	LaunchCharacter(FVector(0.f, 0.f, LaunchSpeed), false, true);
+
+	bCanCutJump = true;
+
+	bTrackingJump = true;
+	JumpStartZ = GetActorLocation().Z;
+	JumpPeakZ = JumpStartZ;
+}
+
+void AMockCharacter::UpdateJumpCut()
+{
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+
+	// LaunchCharacter takes effect on the movement component's next update. Wait until it has.
+	if (!Move->PendingLaunchVelocity.IsZero())
+	{
+		return;
+	}
+
+	if (bCanCutJump)
+	{
+		if (Move->Velocity.Z <= 0.f)
+		{
+			bCanCutJump = false;
+		}
+		else if (!bJumpHeld)
+		{
+			GetCharacterMovement()->Velocity.Z *= JumpCutMultiplier;
+			bCanCutJump = false;
+		}
+	}
+
+	if (bTrackingJump)
+	{
+		JumpPeakZ = FMath::Max(JumpPeakZ, GetActorLocation().Z);
+		if (Move->Velocity.Z <= 0.f)
+		{
+			LastJumpHeight = JumpPeakZ - JumpStartZ;
+			bTrackingJump = false;
+		}
+	}
+}
+
+void AMockCharacter::UpdateGravity()
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+
+	// Stronger gravity on the way down (wall slide is excluded from step 5).
+	const bool bFalling = Move->IsFalling() && Move->Velocity.Z < 0.f;
+	Move->GravityScale = bFalling ? BaseGravityScale * FallGravityMultiplier : BaseGravityScale;
+
+	// Fall speed cap.
+	if (Move->Velocity.Z < -MaxFallSpeed)
+	{
+		Move->Velocity.Z = -MaxFallSpeed;
+	}
+}
+
+void AMockCharacter::UpdateMoveState()
+{
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (Move->IsMovingOnGround() && Move->PendingLaunchVelocity.IsZero())
+	{
+		MoveState = EMoveState::Grounded;
+	}
+	else
+	{
+		MoveState = Move->Velocity.Z > 0.f || Move->PendingLaunchVelocity.Z > 0.f ? EMoveState::Rising : EMoveState::Falling;
+	}
+}
+
+void AMockCharacter::DrawDebug() const
+{
+	if (!bShowDebug || !GEngine)
+	{
+		return;
+	}
+
+	const FVector Velocity = GetCharacterMovement()->Velocity;
+	const FString Text = FString::Printf(
+		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm"),
+		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
+		Velocity.X, Velocity.Z,
+		GetCharacterMovement()->GravityScale,
+		LastJumpHeight);
+
+	// A fixed key with zero duration replaces the same message every frame.
+	GEngine->AddOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()), 0.f, FColor::Green, Text);
 }
 
 void AMockCharacter::Tick(float DeltaSeconds)
@@ -113,6 +245,10 @@ void AMockCharacter::Tick(float DeltaSeconds)
 	}
 
 	UpdateFacing(DeltaSeconds);
+	UpdateJumpCut();
+	UpdateGravity();
+	UpdateMoveState();
+	DrawDebug();
 }
 
 void AMockCharacter::UpdateFacing(float DeltaSeconds)

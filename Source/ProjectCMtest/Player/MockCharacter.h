@@ -8,6 +8,17 @@ class UInputAction;
 class UInputMappingContext;
 struct FInputActionValue;
 
+/** Movement state, used by animation and the debug display. */
+UENUM(BlueprintType)
+enum class EMoveState : uint8
+{
+	Grounded,
+	Rising,
+	Falling,
+	WallSlide,
+	Dash
+};
+
 /**
  * 2.5D side-scrolling character for the mock.
  * Moves only on the X-Z plane (Y = 0). +Z is up. The camera sits at +Y looking toward -Y,
@@ -33,6 +44,9 @@ public:
 	UFUNCTION(BlueprintPure, Category="Mock")
 	float GetMoveDirection() const { return MoveDirection; }
 
+	UFUNCTION(BlueprintPure, Category="Mock")
+	EMoveState GetMoveState() const { return MoveState; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void NotifyControllerChanged() override;
@@ -47,6 +61,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
 	TObjectPtr<UInputAction> MoveAction;
 
+	/** Digital: Space, gamepad bottom face button. Uses both press and release. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
+	TObjectPtr<UInputAction> JumpAction;
+
 	// ---- Tuning ----
 
 	/** Stick input above this absolute value counts as full left/right (-1 / +1). Below it counts as 0. */
@@ -57,11 +75,63 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Movement", meta=(ClampMin="0.01", Units="s"))
 	float TurnDuration = 0.1f;
 
+	/** Gravity scale while rising or on the ground. 2.0 = 1960 cm/s^2. Jump speeds are derived from it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Gravity", meta=(ClampMin="0.1"))
+	float BaseGravityScale = 2.0f;
+
+	/** Extra gravity multiplier while falling (Velocity.Z < 0). 1.5 makes the gravity scale 3.0. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Gravity", meta=(ClampMin="1.0"))
+	float FallGravityMultiplier = 1.5f;
+
+	/** Fall speed cap. Velocity.Z is kept at or above -MaxFallSpeed every tick. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Gravity", meta=(ClampMin="100.0", Units="cm/s"))
+	float MaxFallSpeed = 1500.f;
+
+	/** Height of a full jump (button held). The launch speed is computed from this and the gravity. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="1.0", Units="cm"))
+	float JumpHeight = 200.f;
+
+	/** Releasing jump while rising multiplies Velocity.Z by this, once per jump. 0.5 gives about 1/4 of the height on a quick tap. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Jump", meta=(ClampMin="0.0", ClampMax="1.0"))
+	float JumpCutMultiplier = 0.5f;
+
+	/** Draw the movement state and timers at the top left of the screen. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
+	bool bShowDebug = true;
+
 private:
 	void OnMove(const FInputActionValue& Value);
 	void OnMoveReleased(const FInputActionValue& Value);
+	void OnJumpPressed(const FInputActionValue& Value);
+	void OnJumpReleased(const FInputActionValue& Value);
 
 	void UpdateFacing(float DeltaSeconds);
+	void UpdateGravity();
+	void UpdateJumpCut();
+	void UpdateMoveState();
+	void DrawDebug() const;
+
+	/** Tries a jump, following the jump priority order. Returns true if one happened. */
+	bool TryJump();
+
+	/** Launches straight up with the speed that reaches Height under the base gravity. */
+	void LaunchJump(float Height);
+
+	/** Base gravity in cm/s^2 (positive), from the world gravity and BaseGravityScale. */
+	float GetBaseGravity() const;
+
+	EMoveState MoveState = EMoveState::Grounded;
+
+	bool bJumpHeld = false;
+
+	/** True from a jump until it is cut once or starts to fall. */
+	bool bCanCutJump = false;
+
+	/** Debug: Z at takeoff and the highest Z reached since, for the "last jump height" readout. */
+	float JumpStartZ = 0.f;
+	float JumpPeakZ = 0.f;
+	bool bTrackingJump = false;
+	float LastJumpHeight = 0.f;
 
 	/** Raw value of IA_Move. */
 	float MoveInputRaw = 0.f;
