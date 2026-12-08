@@ -65,6 +65,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
 	TObjectPtr<UInputAction> JumpAction;
 
+	/** Digital, on press: Left Shift, gamepad right shoulder. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
+	TObjectPtr<UInputAction> DashAction;
+
 	// ---- Tuning ----
 
 	/** Stick input above this absolute value counts as full left/right (-1 / +1). Below it counts as 0. */
@@ -135,6 +139,26 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Wall", meta=(ClampMin="0.0", Units="s"))
 	float WallCoyoteTime = 0.08f;
 
+	/** Distance covered by one dash. The dash speed is DashDistance / DashDuration (350 / 0.2 = 1750 cm/s). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Dash", meta=(ClampMin="1.0", Units="cm"))
+	float DashDistance = 350.f;
+
+	/** Length of one dash. No gravity and no horizontal input during it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Dash", meta=(ClampMin="0.01", Units="s"))
+	float DashDuration = 0.2f;
+
+	/** Wait after a dash ends before the next one can start. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Dash", meta=(ClampMin="0.0", Units="s"))
+	float DashCooldown = 0.4f;
+
+	/** A dash press during the cooldown (or a dash) is kept this long. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Dash", meta=(ClampMin="0.0", Units="s"))
+	float DashBufferTime = 0.1f;
+
+	/** Dashes allowed in the air before landing. A dash started on the ground does not use one. Restored on landing and wall slide. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Dash", meta=(ClampMin="0"))
+	int32 MaxAirDashes = 1;
+
 	/** Draw the movement state and timers at the top left of the screen. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
 	bool bShowDebug = true;
@@ -144,6 +168,16 @@ private:
 	void OnMoveReleased(const FInputActionValue& Value);
 	void OnJumpPressed(const FInputActionValue& Value);
 	void OnJumpReleased(const FInputActionValue& Value);
+	void OnDashPressed(const FInputActionValue& Value);
+
+	/** Starts a dash if possible. Returns true if one started. */
+	bool TryDash();
+	void UpdateDashBuffer();
+	void UpdateDash(float DeltaSeconds);
+	void EndDash();
+
+	/** Sweeps the (slightly shrunk) capsule Distance along X in Direction. True on a blocking hit. */
+	bool SweepCapsuleX(float Direction, float Distance, FHitResult& OutHit) const;
 
 	virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode = 0) override;
 
@@ -205,6 +239,16 @@ private:
 	/** Seconds left of the post-wall-jump input lock, and the direction to keep moving. */
 	float WallJumpLockTimer = 0.f;
 	float WallJumpDirection = 0.f;
+
+	bool bDashing = false;
+	float DashTimer = 0.f;
+	float DashDirection = 0.f;
+	float DashCooldownTimer = 0.f;
+	float DashBufferTimer = 0.f;
+	int32 AirDashesRemaining = 0;
+
+	/** A jump pressed during a dash, kept until the dash ends. */
+	bool bJumpQueuedAfterDash = false;
 
 	/** Debug: Z at takeoff and the highest Z reached since, for the "last jump height" readout. */
 	float JumpStartZ = 0.f;

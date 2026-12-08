@@ -67,6 +67,7 @@ void AMockCharacter::BeginPlay()
 
 	GetCharacterMovement()->GravityScale = BaseGravityScale;
 	AirJumpsRemaining = MaxAirJumps;
+	AirDashesRemaining = MaxAirDashes;
 }
 
 void AMockCharacter::NotifyControllerChanged()
@@ -103,6 +104,10 @@ void AMockCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 			Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &AMockCharacter::OnJumpReleased);
 			Input->BindAction(JumpAction, ETriggerEvent::Canceled, this, &AMockCharacter::OnJumpReleased);
 		}
+		if (DashAction)
+		{
+			Input->BindAction(DashAction, ETriggerEvent::Triggered, this, &AMockCharacter::OnDashPressed);
+		}
 	}
 }
 
@@ -119,6 +124,13 @@ void AMockCharacter::OnMoveReleased(const FInputActionValue& Value)
 void AMockCharacter::OnJumpPressed(const FInputActionValue& Value)
 {
 	bJumpHeld = true;
+
+	// A jump pressed during a dash is not dropped: it fires the moment the dash ends.
+	if (bDashing)
+	{
+		bJumpQueuedAfterDash = true;
+		return;
+	}
 
 	// Raise the buffer and try at once. If nothing is possible now, UpdateJumpBuffer keeps trying until it runs out.
 	JumpBufferTimer = JumpBufferTime;
@@ -139,9 +151,14 @@ void AMockCharacter::UpdateTimers(float DeltaSeconds)
 	JumpBufferTimer = FMath::Max(0.f, JumpBufferTimer - DeltaSeconds);
 	WallCoyoteTimer = FMath::Max(0.f, WallCoyoteTimer - DeltaSeconds);
 	WallJumpLockTimer = FMath::Max(0.f, WallJumpLockTimer - DeltaSeconds);
+	DashBufferTimer = FMath::Max(0.f, DashBufferTimer - DeltaSeconds);
+	if (!bDashing)
+	{
+		DashCooldownTimer = FMath::Max(0.f, DashCooldownTimer - DeltaSeconds);
+	}
 }
 
-bool AMockCharacter::SweepForWall(float Direction, FHitResult& OutHit) const
+bool AMockCharacter::SweepCapsuleX(float Direction, float Distance, FHitResult& OutHit) const
 {
 	const UCapsuleComponent* Capsule = GetCapsuleComponent();
 	const float Radius = Capsule->GetScaledCapsuleRadius();
@@ -152,17 +169,19 @@ bool AMockCharacter::SweepForWall(float Direction, FHitResult& OutHit) const
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius - Shrink, HalfHeight - 5.f);
 
 	const FVector Start = GetActorLocation();
-	const FVector End = Start + FVector(Direction * (WallCheckDistance + Shrink), 0.f, 0.f);
+	const FVector End = Start + FVector(Direction * (Distance + Shrink), 0.f, 0.f);
 
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(MockWallCheck), false, this);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(MockCapsuleSweepX), false, this);
 	FCollisionResponseParams ResponseParams;
 	Capsule->InitSweepCollisionParams(Params, ResponseParams);
 
-	if (!GetWorld()->SweepSingleByChannel(OutHit, Start, End, FQuat::Identity, Capsule->GetCollisionObjectType(), Shape, Params, ResponseParams))
-	{
-		return false;
-	}
-	if (OutHit.bStartPenetrating)
+	return GetWorld()->SweepSingleByChannel(OutHit, Start, End, FQuat::Identity, Capsule->GetCollisionObjectType(), Shape, Params, ResponseParams)
+		&& !OutHit.bStartPenetrating;
+}
+
+bool AMockCharacter::SweepForWall(float Direction, FHitResult& OutHit) const
+{
+	if (!SweepCapsuleX(Direction, WallCheckDistance, OutHit))
 	{
 		return false;
 	}
@@ -230,6 +249,8 @@ void AMockCharacter::UpdateWallSlide()
 
 	if (bSlideNow)
 	{
+		// A wall slide restores the air dashes.
+		AirDashesRemaining = MaxAirDashes;
 		LastWallSide = WallSide;
 		// The model faces the wall while sliding.
 		FacingDirection = WallSide;
@@ -259,6 +280,7 @@ void AMockCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8
 		// Landed.
 		CoyoteTimer = 0.f;
 		AirJumpsRemaining = MaxAirJumps;
+		AirDashesRemaining = MaxAirDashes;
 		WallCoyoteTimer = 0.f;
 		bWallSliding = false;
 	}
@@ -273,8 +295,8 @@ void AMockCharacter::OnJumpReleased(const FInputActionValue& Value)
 bool AMockCharacter::TryJump()
 {
 	// Jump priority (spec), checked top to bottom.
-	// A launch already waiting to be applied counts as having jumped this frame.
-	if (bJumpLaunchPending)
+	// A launch already waiting to be applied counts as having jumped this frame. No jump during a dash.
+	if (bJumpLaunchPending || bDashing)
 	{
 		return false;
 	}
@@ -314,6 +336,122 @@ bool AMockCharacter::TryJump()
 
 	// None possible -> keep the buffer and wait.
 	return false;
+}
+
+void AMockCharacter::OnDashPressed(const FInputActionValue& Value)
+{
+	// Raise the dash buffer and try at once; during the cooldown the buffer keeps trying.
+	DashBufferTimer = DashBufferTime;
+	UpdateDashBuffer();
+}
+
+void AMockCharacter::UpdateDashBuffer()
+{
+	if (DashBufferTimer > 0.f && TryDash())
+	{
+		DashBufferTimer = 0.f;
+	}
+}
+
+bool AMockCharacter::TryDash()
+{
+	if (bDashing || DashCooldownTimer > 0.f || bJumpLaunchPending)
+	{
+		return false;
+	}
+
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+
+	// A dash started on the ground does not use an air dash.
+	if (!Move->IsMovingOnGround())
+	{
+		if (AirDashesRemaining <= 0)
+		{
+			return false;
+		}
+		--AirDashesRemaining;
+	}
+
+	// Dash the way the model faces; from a wall slide, away from the wall.
+	const float Direction = bWallSliding ? -WallSide : FacingDirection;
+
+	bDashing = true;
+	DashTimer = DashDuration;
+	DashDirection = Direction;
+	FacingDirection = Direction;
+
+	// A dash cancels the wall and jump states. Leaving a ledge during the dash gives no coyote time.
+	bWallSliding = false;
+	WallCoyoteTimer = 0.f;
+	WallJumpLockTimer = 0.f;
+	CoyoteTimer = 0.f;
+	bCanCutJump = false;
+	bTrackingJump = false;
+
+	// Flying mode: no gravity and no floor logic; the velocity is overwritten every tick in UpdateDash.
+	Move->SetMovementMode(MOVE_Flying);
+	Move->Velocity = FVector(Direction * DashDistance / DashDuration, 0.f, 0.f);
+	return true;
+}
+
+void AMockCharacter::UpdateDash(float DeltaSeconds)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	const float DashSpeed = DashDistance / FMath::Max(DashDuration, KINDA_SMALL_NUMBER);
+
+	if (DashTimer <= 0.f)
+	{
+		EndDash();
+		return;
+	}
+
+	// Hitting a wall ends the dash on the spot.
+	FHitResult Hit;
+	if (SweepCapsuleX(DashDirection, DashSpeed * DeltaSeconds, Hit) && FMath::Abs(Hit.ImpactNormal.Z) < 0.3f)
+	{
+		EndDash();
+		return;
+	}
+
+	// On the last frame move only the time that is left, so the dash covers exactly DashDistance.
+	const float Fraction = DeltaSeconds > 0.f ? FMath::Min(1.f, DashTimer / DeltaSeconds) : 1.f;
+	Move->Velocity = FVector(DashDirection * DashSpeed * Fraction, 0.f, 0.f);
+
+	// The animation blueprint (ABP_Unarmed) plays Walk/Run only while there is input acceleration,
+	// so feed input along the dash. The speed stays the dash speed: the movement component does not
+	// accelerate past a speed it is already above. Skipped on the short last frame to keep the distance exact.
+	if (Fraction >= 1.f)
+	{
+		AddMovementInput(FVector::ForwardVector, DashDirection);
+	}
+	FacingDirection = DashDirection;
+	DashTimer -= DeltaSeconds;
+}
+
+void AMockCharacter::EndDash()
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+
+	bDashing = false;
+	DashTimer = 0.f;
+	DashCooldownTimer = DashCooldown;
+
+	// Slow down to the walking top speed. No vertical speed is carried out of the dash.
+	const float ExitSpeed = FMath::Min(DashDistance / FMath::Max(DashDuration, KINDA_SMALL_NUMBER), Move->MaxWalkSpeed);
+	Move->Velocity = FVector(DashDirection * ExitSpeed, 0.f, 0.f);
+
+	// Back on the ground if there is floor under us, else falling (no coyote time either way).
+	FFindFloorResult Floor;
+	Move->FindFloor(GetActorLocation(), Floor, false);
+	Move->SetMovementMode(Floor.IsWalkableFloor() ? MOVE_Walking : MOVE_Falling);
+
+	// A jump pressed during the dash fires now, by the normal jump priority.
+	if (bJumpQueuedAfterDash)
+	{
+		bJumpQueuedAfterDash = false;
+		JumpBufferTimer = JumpBufferTime;
+		UpdateJumpBuffer();
+	}
 }
 
 float AMockCharacter::GetBaseGravity() const
@@ -395,7 +533,11 @@ void AMockCharacter::UpdateGravity()
 void AMockCharacter::UpdateMoveState()
 {
 	const UCharacterMovementComponent* Move = GetCharacterMovement();
-	if (Move->IsMovingOnGround() && Move->PendingLaunchVelocity.IsZero())
+	if (bDashing)
+	{
+		MoveState = EMoveState::Dash;
+	}
+	else if (Move->IsMovingOnGround() && Move->PendingLaunchVelocity.IsZero())
 	{
 		MoveState = EMoveState::Grounded;
 	}
@@ -418,7 +560,7 @@ void AMockCharacter::DrawDebug() const
 
 	const FVector Velocity = GetCharacterMovement()->Velocity;
 	const FString Text = FString::Printf(
-		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s"),
+		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s\nAir dashes: %d / %d  dash cooldown: %.2f s  dash buffer: %.2f s"),
 		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
 		Velocity.X, Velocity.Z,
 		GetCharacterMovement()->GravityScale,
@@ -428,7 +570,10 @@ void AMockCharacter::DrawDebug() const
 		AirJumpsRemaining, MaxAirJumps,
 		WallSide > 0.f ? TEXT("+X") : (WallSide < 0.f ? TEXT("-X") : TEXT("none")),
 		WallCoyoteTimer,
-		WallJumpLockTimer);
+		WallJumpLockTimer,
+		AirDashesRemaining, MaxAirDashes,
+		DashCooldownTimer,
+		DashBufferTimer);
 
 	// A fixed key with zero duration replaces the same message every frame.
 	GEngine->AddOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()), 0.f, FColor::Green, Text);
@@ -443,26 +588,47 @@ void AMockCharacter::Tick(float DeltaSeconds)
 	MoveDirection = FMath::Abs(MoveInputRaw) > InputDeadzone ? FMath::Sign(MoveInputRaw) : 0.f;
 
 	UpdateTimers(DeltaSeconds);
-	UpdateWallCheck();
 
-	if (WallJumpLockTimer > 0.f)
+	if (bDashing)
 	{
-		// Right after a wall jump the input is ignored: keep pushing away from the wall so the jump keeps its push.
-		AddMovementInput(FVector::ForwardVector, WallJumpDirection);
-		FacingDirection = WallJumpDirection;
+		// During a dash horizontal input is ignored and the velocity is driven by the dash. It may end here.
+		UpdateDash(DeltaSeconds);
 	}
-	else if (MoveDirection != 0.f)
+	else
 	{
-		// The move direction switches at once; only the model's turn is interpolated.
-		AddMovementInput(FVector::ForwardVector, MoveDirection);
-		FacingDirection = MoveDirection;
+		UpdateWallCheck();
+
+		if (WallJumpLockTimer > 0.f)
+		{
+			// Right after a wall jump the input is ignored: keep pushing away from the wall so the jump keeps its push.
+			AddMovementInput(FVector::ForwardVector, WallJumpDirection);
+			FacingDirection = WallJumpDirection;
+		}
+		else if (MoveDirection != 0.f)
+		{
+			// The move direction switches at once; only the model's turn is interpolated.
+			AddMovementInput(FVector::ForwardVector, MoveDirection);
+			FacingDirection = MoveDirection;
+		}
+
+		UpdateWallSlide();
+		UpdateDashBuffer();
+		if (bDashing)
+		{
+			// A buffered dash started in this tick: count this frame too, so every dash covers the same distance.
+			UpdateDash(DeltaSeconds);
+		}
 	}
 
-	UpdateWallSlide();
 	UpdateFacing(DeltaSeconds);
-	UpdateJumpCut();
-	UpdateJumpBuffer();
-	UpdateGravity();
+
+	if (!bDashing)
+	{
+		UpdateJumpCut();
+		UpdateJumpBuffer();
+		UpdateGravity();
+	}
+
 	UpdateMoveState();
 	DrawDebug();
 }
