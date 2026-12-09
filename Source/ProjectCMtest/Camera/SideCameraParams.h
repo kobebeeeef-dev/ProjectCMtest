@@ -32,4 +32,17 @@ struct PROJECTCMTEST_API FSideCameraParams
 	/** The focus point is shifted this far toward the side the character faces, so more of the way ahead is visible. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera", meta=(ClampMin="0.0", Units="cm"))
 	float LookAhead = 150.f;
+
+	/** Field by field blend: Alpha 0 = A, 1 = B. */
+	static FSideCameraParams Lerp(const FSideCameraParams& A, const FSideCameraParams& B, float Alpha)
+	{
+		FSideCameraParams Out;
+		Out.Distance = FMath::Lerp(A.Distance, B.Distance, Alpha);
+		Out.HeightOffset = FMath::Lerp(A.HeightOffset, B.HeightOffset, Alpha);
+		Out.Pitch = FMath::Lerp(A.Pitch, B.Pitch, Alpha);
+		Out.YawOffset = FMath::Lerp(A.YawOffset, B.YawOffset, Alpha);
+		Out.FOV = FMath::Lerp(A.FOV, B.FOV, Alpha);
+		Out.LookAhead = FMath::Lerp(A.LookAhead, B.LookAhead, Alpha);
+		return Out;
+	}
 };

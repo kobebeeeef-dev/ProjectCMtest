@@ -7,6 +7,7 @@
 
 class UCameraComponent;
 class AMockCharacter;
+class ACameraZone;
 
 /**
  * Side-scrolling camera, a separate actor (no spring arm, so walls and background never push it).
@@ -68,8 +69,21 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Look", meta=(ClampMin="0.01", Units="s"))
 	float LookBlendTime = 0.3f;
 
+	/** Show the camera zone in use, the blend progress and the framing at the top left of the screen. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
+	bool bShowDebug = true;
+
 private:
+	void DrawDebug() const;
+
 	void UpdateLookOffset(float DeltaSeconds);
+
+	/** Updates which camera zones contain PlayerLocation, picks one, and blends CurrentParams toward it. bSnap skips the blend. */
+	void UpdateZones(float DeltaSeconds, const FVector& PlayerLocation, bool bSnap);
+
+	/** Highest priority among the zones the player is in; on a tie, the one entered last. Null if none. */
+	ACameraZone* PickZone() const;
+
 	void ApplyView();
 
 	/** Half the visible height (cm) at the focus distance, from the FOV and the viewport aspect ratio. */
@@ -77,8 +91,25 @@ private:
 
 	TWeakObjectPtr<AMockCharacter> Target;
 
-	/** Framing in use. Equal to BaseParams until camera zones exist (step 9). */
+	/** Framing in use: BaseParams, a zone's params, or a blend between them. */
 	FSideCameraParams CurrentParams;
+
+	/** Zones the player is inside, in the order they were entered. */
+	TArray<TWeakObjectPtr<ACameraZone>> ActiveZones;
+
+	/** Zone whose framing is in use (or being blended to). Null = base framing. */
+	TWeakObjectPtr<ACameraZone> CurrentZone;
+
+	/** Zone blend: values at the start, time so far and length. */
+	FSideCameraParams BlendFromParams;
+	float BlendFromLockWeight = 0.f;
+	FVector BlendFromFixedPoint = FVector::ZeroVector;
+	float BlendElapsed = 0.f;
+	float BlendDuration = 0.f;
+
+	/** 0 = follow the player, 1 = look at FixedPoint (a locked zone). Blended like the params. */
+	float LockWeight = 0.f;
+	FVector FixedPoint = FVector::ZeroVector;
 
 	/** Followed X and Z (before look-ahead, height offset and look offset). */
 	float TrackedX = 0.f;
