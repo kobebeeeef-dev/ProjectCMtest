@@ -35,8 +35,9 @@ void ASideScrollCamera::SetTarget(AMockCharacter* Character)
 	const FVector Location = Character->GetActorLocation();
 	// Start in the right zone's framing at once.
 	UpdateZones(0.f, Location, true);
-	TrackedX = Location.X;
+	TrackedXY = FVector(Location.X, Location.Y, 0.f);
 	TrackedZ = Location.Z;
+	ViewLaneYaw = Character->GetViewLaneYaw();
 	LookAheadX = Character->GetFacingDirection() * CurrentParams.LookAhead;
 	LookOffset = LookBlendFrom = LookBlendTo = 0.f;
 	LookBlendElapsed = LookBlendTime;
@@ -161,8 +162,12 @@ void ASideScrollCamera::Tick(float DeltaSeconds)
 
 	UpdateZones(DeltaSeconds, Location, false);
 
-	// Horizontal: follow X with a little lag. This keeps running inside a locked zone, so leaving it blends back smoothly.
-	TrackedX = FMath::FInterpTo(TrackedX, Location.X, DeltaSeconds, FollowSpeedX);
+	// The lane the view is built from; during a corner turn this swings round with the character.
+	ViewLaneYaw = Character->GetViewLaneYaw();
+
+	// Horizontal: follow the position with a little lag. This keeps running inside a locked zone, so leaving it blends back smoothly.
+	// Along the lane only the lag shows; across it the character stays on the lane plane, except for the short walk to a corner's pivot.
+	TrackedXY = FMath::VInterpTo(TrackedXY, FVector(Location.X, Location.Y, 0.f), DeltaSeconds, FollowSpeedX);
 
 	// Look-ahead: toward the facing side, crossing over in LookAheadSwitchTime after a turn.
 	const float LookAheadGoal = Character->GetFacingDirection() * CurrentParams.LookAhead;
@@ -212,7 +217,8 @@ void ASideScrollCamera::DrawDebug() const
 	}
 
 	const FString Text = FString::Printf(
-		TEXT("[SideScrollCamera]\nZone: %s (priority %d)\nIn zones: %s\nBlend: %.2f / %.2f s  lock %.2f\nDistance %.0f  height %.0f  pitch %.1f  yaw %.1f  FOV %.1f  look-ahead %.0f  look offset %.0f"),
+		TEXT("[SideScrollCamera]\nLane yaw: %.1f\nZone: %s (priority %d)\nIn zones: %s\nBlend: %.2f / %.2f s  lock %.2f\nDistance %.0f  height %.0f  pitch %.1f  yaw %.1f  FOV %.1f  look-ahead %.0f  look offset %.0f"),
+		ViewLaneYaw,
 		Zone ? *Zone->GetActorNameOrLabel() : TEXT("none (base)"),
 		Zone ? Zone->GetPriority() : 0,
 		InZones.IsEmpty() ? TEXT("-") : *InZones,
@@ -226,9 +232,11 @@ void ASideScrollCamera::DrawDebug() const
 
 void ASideScrollCamera::ApplyView()
 {
-	// Base view direction is -Y (yaw -90), so +X shows as screen right.
-	const FRotator ViewRotation(CurrentParams.Pitch, -90.f + CurrentParams.YawOffset, 0.f);
-	const FVector FollowFocus(TrackedX + LookAheadX, 0.f, TrackedZ + CurrentParams.HeightOffset + LookOffset);
+	// The view looks at the lane from its camera side: yaw = lane yaw - 90, so the lane's right shows as screen right.
+	// On the start lane (right = +X) that is yaw -90, looking toward -Y.
+	const FRotator ViewRotation(CurrentParams.Pitch, ViewLaneYaw - 90.f + CurrentParams.YawOffset, 0.f);
+	const FVector ViewRight = FRotator(0.f, ViewLaneYaw, 0.f).Vector();
+	const FVector FollowFocus = TrackedXY + ViewRight * LookAheadX + FVector(0.f, 0.f, TrackedZ + CurrentParams.HeightOffset + LookOffset);
 	// A locked zone looks at its fixed point instead (blended in and out with the zone).
 	const FVector Focus = FMath::Lerp(FollowFocus, FixedPoint, LockWeight);
 

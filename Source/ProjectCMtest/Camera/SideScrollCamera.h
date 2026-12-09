@@ -12,7 +12,8 @@ class ACameraZone;
 /**
  * Side-scrolling camera, a separate actor (no spring arm, so walls and background never push it).
  * Every tick it computes a focus point from the target character and places the camera
- * Distance back from it, looking toward -Y (yaw -90) plus the pitch and yaw offset.
+ * Distance back from it, looking at the character's lane from the camera side (yaw = lane yaw - 90, so -Y on the
+ * start lane) plus the pitch and yaw offset. During a corner turn it swings round with the character's view lane yaw.
  * The game mode spawns it and makes it the view target.
  */
 UCLASS()
@@ -28,6 +29,10 @@ public:
 	/** Starts following Character and jumps straight to its framing (no interpolation on the first frame). */
 	UFUNCTION(BlueprintCallable, Category="Camera")
 	void SetTarget(AMockCharacter* Character);
+
+	/** Framing outside camera zones. Also read by ACameraFrameGuide to draw the start view in the editor. */
+	const FSideCameraParams& GetBaseParams() const { return BaseParams; }
+	float GetScreenEdgeMargin() const { return ScreenEdgeMargin; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Camera")
@@ -111,11 +116,14 @@ private:
 	float LockWeight = 0.f;
 	FVector FixedPoint = FVector::ZeroVector;
 
-	/** Followed X and Z (before look-ahead, height offset and look offset). */
-	float TrackedX = 0.f;
+	/** Followed horizontal position (X, Y; Z unused) and Z, before look-ahead, height offset and look offset. */
+	FVector TrackedXY = FVector::ZeroVector;
 	float TrackedZ = 0.f;
 
-	/** Current look-ahead in X (moves between -LookAhead and +LookAhead). */
+	/** Lane yaw the view is built from (the character's view lane yaw; it swings round during a corner turn). */
+	float ViewLaneYaw = 0.f;
+
+	/** Current look-ahead along the lane's screen right (moves between -LookAhead and +LookAhead). */
 	float LookAheadX = 0.f;
 
 	/** Look offset: current value, and the ease from BlendFrom to BlendTo. */

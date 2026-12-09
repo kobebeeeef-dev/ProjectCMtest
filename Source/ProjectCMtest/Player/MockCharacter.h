@@ -21,8 +21,10 @@ enum class EMoveState : uint8
 
 /**
  * 2.5D side-scrolling character for the mock.
- * Moves only on the X-Z plane (Y = 0). +Z is up. The camera sits at +Y looking toward -Y,
- * so +X shows as screen right. The stage runs toward +X (screen right).
+ * Moves only on the plane of the current "lane": a straight section of the route whose screen right is
+ * GetLaneRight(). The game starts on the lane with right = +X through the origin (the X-Z plane, Y = 0);
+ * the camera sits on the Up x Right side (+Y for that lane) and looks back at it. +Z is up.
+ * At an ARouteCorner, W + Space on the ground turns onto the other lane (90 degrees).
  * All logic lives here; tuning values are exposed to the Blueprint child (BP_MockCharacter).
  */
 UCLASS()
@@ -35,11 +37,30 @@ public:
 
 	virtual void Tick(float DeltaSeconds) override;
 
-	/** +1 = facing +X (screen right, the direction of travel), -1 = facing -X (screen left). */
+	/** +1 = facing screen right (GetLaneRight), -1 = facing screen left. */
 	UFUNCTION(BlueprintPure, Category="Mock")
 	float GetFacingDirection() const { return FacingDirection; }
 
-	/** Horizontal input after the deadzone, in world X: -1, 0 or +1. */
+	/** World direction of screen right on the current lane (horizontal, unit length). */
+	UFUNCTION(BlueprintPure, Category="Mock|Lane")
+	FVector GetLaneRight() const { return LaneRight; }
+
+	/** Yaw of GetLaneRight (0 = +X). */
+	UFUNCTION(BlueprintPure, Category="Mock|Lane")
+	float GetLaneYaw() const { return LaneYaw; }
+
+	/** Lane yaw for the camera: during a corner turn it eases from the old lane to the new one, else GetLaneYaw. */
+	UFUNCTION(BlueprintPure, Category="Mock|Lane")
+	float GetViewLaneYaw() const;
+
+	/** True while turning at a corner (input is ignored). */
+	UFUNCTION(BlueprintPure, Category="Mock|Lane")
+	bool IsTurningCorner() const { return bTurningCorner; }
+
+	/** Forgets held movement, look and jump input. Called when a UI (e.g. a dialog) takes the input, since key releases then never reach the character. */
+	void ClearHeldInput();
+
+	/** Horizontal input after the deadzone, along the lane (+1 = screen right): -1, 0 or +1. */
 	UFUNCTION(BlueprintPure, Category="Mock")
 	float GetMoveDirection() const { return MoveDirection; }
 
@@ -87,6 +108,10 @@ protected:
 	/** 1D axis: W/S, Up/Down, left stick Y, D-pad up/down. +1 = up, -1 = down. Down + jump on a one-way platform drops through it. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
 	TObjectPtr<UInputAction> LookAction;
+
+	/** Digital, on press: E, gamepad left face button. Uses the nearest IMockInteractable in range. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Input")
+	TObjectPtr<UInputAction> InteractAction;
 
 	// ---- Tuning ----
 
@@ -190,6 +215,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|OneWay", meta=(ClampMin="0.0", Units="s"))
 	float DropThroughTime = 0.25f;
 
+	/** Length of a corner turn (W + Space at an ARouteCorner): the character walks to the pivot and turns 90 degrees, and the camera swings round. Input is ignored meanwhile. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Corner", meta=(ClampMin="0.05", Units="s"))
+	float CornerTurnTime = 0.6f;
+
 	/** Draw the movement state and timers at the top left of the screen. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tuning|Debug")
 	bool bShowDebug = true;
@@ -202,9 +231,17 @@ private:
 	void OnDashPressed(const FInputActionValue& Value);
 	void OnLook(const FInputActionValue& Value);
 	void OnLookReleased(const FInputActionValue& Value);
+	void OnInteractPressed(const FInputActionValue& Value);
 
 	/** On the ground on a one-way platform: start falling through it. Returns true if a drop started. */
 	bool TryDropThrough();
+
+	/** On the ground inside an ARouteCorner that joins the current lane: start the turn onto its other lane. Returns true if one started. */
+	bool TryTurnAtCorner();
+	void UpdateCornerTurn(float DeltaSeconds);
+
+	/** Makes the lane with screen-right yaw Yaw, through PlanePoint, the current one (plane constraint included). */
+	void SetLane(float Yaw, const FVector& PlanePoint);
 
 	/** Starts a dash if possible. Returns true if one started. */
 	bool TryDash();
@@ -212,8 +249,8 @@ private:
 	void UpdateDash(float DeltaSeconds);
 	void EndDash();
 
-	/** Sweeps the (slightly shrunk) capsule Distance along X in Direction. True on a blocking hit. */
-	bool SweepCapsuleX(float Direction, float Distance, FHitResult& OutHit) const;
+	/** Sweeps the (slightly shrunk) capsule Distance along the lane (Direction +1 = screen right). True on a blocking hit. */
+	bool SweepCapsuleAlongLane(float Direction, float Distance, FHitResult& OutHit) const;
 
 	virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode = 0) override;
 
@@ -236,7 +273,7 @@ private:
 	/** Common start of every jump: launch, allow one jump cut, start height tracking. */
 	void StartJumpLaunch(const FVector& LaunchVelocity, bool bXYOverride);
 
-	/** Sweeps the capsule toward Direction (+1 / -1 in X). True if it hits a wall that allows wall jumps. */
+	/** Sweeps the capsule toward Direction (+1 = screen right, -1 = left). True if it hits a wall that allows wall jumps. */
 	bool SweepForWall(float Direction, FHitResult& OutHit) const;
 
 	/** Base gravity in cm/s^2 (positive), from the world gravity and BaseGravityScale. */
@@ -261,7 +298,7 @@ private:
 	/** Air jumps left before landing. */
 	int32 AirJumpsRemaining = 0;
 
-	/** Side of the wall found this tick: +1 = wall at +X, -1 = wall at -X, 0 = none (or on the ground). */
+	/** Side of the wall found this tick: +1 = screen right, -1 = screen left, 0 = none (or on the ground). */
 	float WallSide = 0.f;
 
 	bool bWallSliding = false;
@@ -307,11 +344,29 @@ private:
 	/** Raw value of IA_Move. */
 	float MoveInputRaw = 0.f;
 
-	/** MoveInputRaw after the deadzone, in world X: -1, 0 or +1. */
+	/** MoveInputRaw after the deadzone, along the lane: -1, 0 or +1. */
 	float MoveDirection = 0.f;
 
 	float FacingDirection = 1.f;
 
-	/** Model yaw. Kept in [0, 180] so the turn always passes through +90 (facing the camera). */
+	/** Model yaw relative to the lane (0 = facing screen right). Kept in [0, 180] so the turn always passes through +90 (facing the camera). */
 	float CurrentYaw = 0.f;
+
+	/** Current lane: screen-right direction and its yaw. */
+	FVector LaneRight = FVector::ForwardVector;
+	float LaneYaw = 0.f;
+
+	/** Corner turn in progress: time so far, lane yaws, the walk to the pivot, and the model yaw (world) from and to. */
+	bool bTurningCorner = false;
+	float CornerTurnElapsed = 0.f;
+	float TurnFromLaneYaw = 0.f;
+	float TurnToLaneYaw = 0.f;
+	FVector TurnFromLocation = FVector::ZeroVector;
+	FVector TurnToLocation = FVector::ZeroVector;
+	float TurnFromModelYaw = 0.f;
+	float TurnModelYawDelta = 0.f;
+	float TurnToFacing = 1.f;
+
+	/** 0..1 eased progress of the corner turn. */
+	float GetCornerTurnAlpha() const;
 };

@@ -8,7 +8,10 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/LocalPlayer.h"
+#include "EngineUtils.h"
+#include "Gameplay/MockInteractable.h"
 #include "Gameplay/OneWayPlatform.h"
+#include "Gameplay/RouteCorner.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputActionValue.h"
@@ -60,10 +63,13 @@ void AMockCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// The game starts on the lane whose screen right is +X, on the plane Y = 0 (through the origin).
+	SetLane(0.f, FVector::ZeroVector);
+
 	// Start facing follows the spawn rotation (the PlayerStart's yaw): yaw 0 = facing +X (screen right, the direction of travel), yaw 180 = facing -X (screen left).
-	FacingDirection = GetActorForwardVector().X < 0.f ? -1.f : 1.f;
+	FacingDirection = FVector::DotProduct(GetActorForwardVector(), LaneRight) < 0.f ? -1.f : 1.f;
 	CurrentYaw = FacingDirection > 0.f ? 0.f : 180.f;
-	SetActorRotation(FRotator(0.f, CurrentYaw, 0.f));
+	SetActorRotation(FRotator(0.f, LaneYaw + CurrentYaw, 0.f));
 
 	GetCharacterMovement()->GravityScale = BaseGravityScale;
 	AirJumpsRemaining = MaxAirJumps;
@@ -114,6 +120,10 @@ void AMockCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 			Input->BindAction(LookAction, ETriggerEvent::Completed, this, &AMockCharacter::OnLookReleased);
 			Input->BindAction(LookAction, ETriggerEvent::Canceled, this, &AMockCharacter::OnLookReleased);
 		}
+		if (InteractAction)
+		{
+			Input->BindAction(InteractAction, ETriggerEvent::Started, this, &AMockCharacter::OnInteractPressed);
+		}
 	}
 }
 
@@ -135,6 +145,45 @@ void AMockCharacter::OnLook(const FInputActionValue& Value)
 void AMockCharacter::OnLookReleased(const FInputActionValue& Value)
 {
 	LookInputRaw = 0.f;
+}
+
+void AMockCharacter::OnInteractPressed(const FInputActionValue& Value)
+{
+	if (bDashing || bTurningCorner)
+	{
+		return;
+	}
+
+	// The nearest usable thing wins.
+	IMockInteractable* Best = nullptr;
+	double BestDistSq = TNumericLimits<double>::Max();
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		IMockInteractable* Interactable = Cast<IMockInteractable>(*It);
+		if (Interactable && Interactable->CanInteract(this))
+		{
+			const double DistSq = FVector::DistSquared(Interactable->GetInteractLocation(), GetActorLocation());
+			if (DistSq < BestDistSq)
+			{
+				Best = Interactable;
+				BestDistSq = DistSq;
+			}
+		}
+	}
+
+	if (Best)
+	{
+		Best->Interact(this);
+	}
+}
+
+void AMockCharacter::ClearHeldInput()
+{
+	MoveInputRaw = 0.f;
+	LookInputRaw = 0.f;
+	bJumpHeld = false;
+	JumpBufferTimer = 0.f;
+	DashBufferTimer = 0.f;
 }
 
 bool AMockCharacter::TryDropThrough()
@@ -163,10 +212,23 @@ void AMockCharacter::OnJumpPressed(const FInputActionValue& Value)
 {
 	bJumpHeld = true;
 
+	// No jump while turning at a corner.
+	if (bTurningCorner)
+	{
+		return;
+	}
+
 	// A jump pressed during a dash is not dropped: it fires the moment the dash ends.
 	if (bDashing)
 	{
 		bJumpQueuedAfterDash = true;
+		return;
+	}
+
+	// W + Space (up + jump) inside a route corner turns onto the other lane instead of jumping.
+	if (LookInputRaw > LookInputThreshold && TryTurnAtCorner())
+	{
+		JumpBufferTimer = 0.f;
 		return;
 	}
 
@@ -204,7 +266,7 @@ void AMockCharacter::UpdateTimers(float DeltaSeconds)
 	}
 }
 
-bool AMockCharacter::SweepCapsuleX(float Direction, float Distance, FHitResult& OutHit) const
+bool AMockCharacter::SweepCapsuleAlongLane(float Direction, float Distance, FHitResult& OutHit) const
 {
 	const UCapsuleComponent* Capsule = GetCapsuleComponent();
 	const float Radius = Capsule->GetScaledCapsuleRadius();
@@ -215,9 +277,9 @@ bool AMockCharacter::SweepCapsuleX(float Direction, float Distance, FHitResult& 
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius - Shrink, HalfHeight - 5.f);
 
 	const FVector Start = GetActorLocation();
-	const FVector End = Start + FVector(Direction * (Distance + Shrink), 0.f, 0.f);
+	const FVector End = Start + LaneRight * (Direction * (Distance + Shrink));
 
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(MockCapsuleSweepX), false, this);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(MockCapsuleSweepLane), false, this);
 	FCollisionResponseParams ResponseParams;
 	Capsule->InitSweepCollisionParams(Params, ResponseParams);
 
@@ -227,14 +289,14 @@ bool AMockCharacter::SweepCapsuleX(float Direction, float Distance, FHitResult& 
 
 bool AMockCharacter::SweepForWall(float Direction, FHitResult& OutHit) const
 {
-	if (!SweepCapsuleX(Direction, WallCheckDistance, OutHit))
+	if (!SweepCapsuleAlongLane(Direction, WallCheckDistance, OutHit))
 	{
 		return false;
 	}
 
 	// A wall: nearly vertical (|normal Z| < 0.3) and facing back at us.
 	const FVector Normal = OutHit.ImpactNormal;
-	if (FMath::Abs(Normal.Z) >= 0.3f || Normal.X * Direction >= 0.f)
+	if (FMath::Abs(Normal.Z) >= 0.3f || FVector::DotProduct(Normal, LaneRight) * Direction >= 0.f)
 	{
 		return false;
 	}
@@ -277,8 +339,8 @@ void AMockCharacter::UpdateWallCheck()
 	{
 		const FVector Center = GetActorLocation();
 		const float Reach = GetCapsuleComponent()->GetScaledCapsuleRadius() + WallCheckDistance;
-		DrawDebugLine(GetWorld(), Center, Center + FVector(Reach, 0.f, 0.f), bWallPlus ? FColor::Green : FColor::Red, false, -1.f, 0, 2.f);
-		DrawDebugLine(GetWorld(), Center, Center - FVector(Reach, 0.f, 0.f), bWallMinus ? FColor::Green : FColor::Red, false, -1.f, 0, 2.f);
+		DrawDebugLine(GetWorld(), Center, Center + LaneRight * Reach, bWallPlus ? FColor::Green : FColor::Red, false, -1.f, 0, 2.f);
+		DrawDebugLine(GetWorld(), Center, Center - LaneRight * Reach, bWallMinus ? FColor::Green : FColor::Red, false, -1.f, 0, 2.f);
 	}
 }
 
@@ -342,7 +404,7 @@ bool AMockCharacter::TryJump()
 {
 	// Jump priority (spec), checked top to bottom.
 	// A launch already waiting to be applied counts as having jumped this frame. No jump during a dash.
-	if (bJumpLaunchPending || bDashing)
+	if (bJumpLaunchPending || bDashing || bTurningCorner)
 	{
 		return false;
 	}
@@ -359,7 +421,7 @@ bool AMockCharacter::TryJump()
 	if (WallSide != 0.f || WallCoyoteTimer > 0.f)
 	{
 		const float AwayFromWall = WallSide != 0.f ? -WallSide : -LastWallSide;
-		StartJumpLaunch(FVector(AwayFromWall * WallJumpVelocityX, 0.f, WallJumpVelocityZ), true);
+		StartJumpLaunch(LaneRight * (AwayFromWall * WallJumpVelocityX) + FVector(0.f, 0.f, WallJumpVelocityZ), true);
 
 		bWallSliding = false;
 		WallCoyoteTimer = 0.f;
@@ -401,7 +463,7 @@ void AMockCharacter::UpdateDashBuffer()
 
 bool AMockCharacter::TryDash()
 {
-	if (bDashing || DashCooldownTimer > 0.f || bJumpLaunchPending)
+	if (bDashing || DashCooldownTimer > 0.f || bJumpLaunchPending || bTurningCorner)
 	{
 		return false;
 	}
@@ -436,7 +498,7 @@ bool AMockCharacter::TryDash()
 
 	// Flying mode: no gravity and no floor logic; the velocity is overwritten every tick in UpdateDash.
 	Move->SetMovementMode(MOVE_Flying);
-	Move->Velocity = FVector(Direction * DashDistance / DashDuration, 0.f, 0.f);
+	Move->Velocity = LaneRight * (Direction * DashDistance / DashDuration);
 	return true;
 }
 
@@ -453,7 +515,7 @@ void AMockCharacter::UpdateDash(float DeltaSeconds)
 
 	// Hitting a wall ends the dash on the spot.
 	FHitResult Hit;
-	if (SweepCapsuleX(DashDirection, DashSpeed * DeltaSeconds, Hit) && FMath::Abs(Hit.ImpactNormal.Z) < 0.3f)
+	if (SweepCapsuleAlongLane(DashDirection, DashSpeed * DeltaSeconds, Hit) && FMath::Abs(Hit.ImpactNormal.Z) < 0.3f)
 	{
 		EndDash();
 		return;
@@ -461,14 +523,14 @@ void AMockCharacter::UpdateDash(float DeltaSeconds)
 
 	// On the last frame move only the time that is left, so the dash covers exactly DashDistance.
 	const float Fraction = DeltaSeconds > 0.f ? FMath::Min(1.f, DashTimer / DeltaSeconds) : 1.f;
-	Move->Velocity = FVector(DashDirection * DashSpeed * Fraction, 0.f, 0.f);
+	Move->Velocity = LaneRight * (DashDirection * DashSpeed * Fraction);
 
 	// The animation blueprint (ABP_Unarmed) plays Walk/Run only while there is input acceleration,
 	// so feed input along the dash. The speed stays the dash speed: the movement component does not
 	// accelerate past a speed it is already above. Skipped on the short last frame to keep the distance exact.
 	if (Fraction >= 1.f)
 	{
-		AddMovementInput(FVector::ForwardVector, DashDirection);
+		AddMovementInput(LaneRight, DashDirection);
 	}
 	FacingDirection = DashDirection;
 	DashTimer -= DeltaSeconds;
@@ -484,7 +546,7 @@ void AMockCharacter::EndDash()
 
 	// Slow down to the walking top speed. No vertical speed is carried out of the dash.
 	const float ExitSpeed = FMath::Min(DashDistance / FMath::Max(DashDuration, KINDA_SMALL_NUMBER), Move->MaxWalkSpeed);
-	Move->Velocity = FVector(DashDirection * ExitSpeed, 0.f, 0.f);
+	Move->Velocity = LaneRight * (DashDirection * ExitSpeed);
 
 	// Back on the ground if there is floor under us, else falling (no coyote time either way).
 	FFindFloorResult Floor;
@@ -606,15 +668,17 @@ void AMockCharacter::DrawDebug() const
 
 	const FVector Velocity = GetCharacterMovement()->Velocity;
 	const FString Text = FString::Printf(
-		TEXT("[MockCharacter]\nState: %s\nVelocity: X %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s\nAir dashes: %d / %d  dash cooldown: %.2f s  dash buffer: %.2f s\nLook: input %.2f  direction %.0f  held %.2f s  drop through: %.2f s"),
+		TEXT("[MockCharacter]\nState: %s\nLane: yaw %.0f  corner turn %s\nVelocity: along lane %.0f  Z %.0f cm/s\nGravityScale: %.2f\nLast jump height: %.0f cm\nCoyote: %.2f s\nJump buffer: %.2f s\nAir jumps: %d / %d\nWall: %s  wall coyote: %.2f s  input lock: %.2f s\nAir dashes: %d / %d  dash cooldown: %.2f s  dash buffer: %.2f s\nLook: input %.2f  direction %.0f  held %.2f s  drop through: %.2f s"),
 		*StaticEnum<EMoveState>()->GetNameStringByValue(static_cast<int64>(MoveState)),
-		Velocity.X, Velocity.Z,
+		LaneYaw,
+		bTurningCorner ? *FString::Printf(TEXT("%.2f / %.2f s"), CornerTurnElapsed, CornerTurnTime) : TEXT("-"),
+		FVector::DotProduct(Velocity, LaneRight), Velocity.Z,
 		GetCharacterMovement()->GravityScale,
 		LastJumpHeight,
 		CoyoteTimer,
 		JumpBufferTimer,
 		AirJumpsRemaining, MaxAirJumps,
-		WallSide > 0.f ? TEXT("+X") : (WallSide < 0.f ? TEXT("-X") : TEXT("none")),
+		WallSide > 0.f ? TEXT("right") : (WallSide < 0.f ? TEXT("left") : TEXT("none")),
 		WallCoyoteTimer,
 		WallJumpLockTimer,
 		AirDashesRemaining, MaxAirDashes,
@@ -634,10 +698,21 @@ void AMockCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	// The stick tilt does not change the speed: past the deadzone it counts as full input.
-	// IA_Move +1 = screen right = world +X (the camera looks from +Y toward -Y).
+	// IA_Move +1 = screen right = LaneRight (+X on the start lane, where the camera looks from +Y toward -Y).
 	MoveDirection = FMath::Abs(MoveInputRaw) > InputDeadzone ? FMath::Sign(MoveInputRaw) : 0.f;
 
 	UpdateTimers(DeltaSeconds);
+
+	if (bTurningCorner)
+	{
+		// Turning at a corner: input is ignored; walk to the pivot and turn the model. It may end here.
+		UpdateCornerTurn(DeltaSeconds);
+		UpdateGravity();
+		UpdateMoveState();
+		UpdateLook(DeltaSeconds);
+		DrawDebug();
+		return;
+	}
 
 	if (bDashing)
 	{
@@ -651,13 +726,13 @@ void AMockCharacter::Tick(float DeltaSeconds)
 		if (WallJumpLockTimer > 0.f)
 		{
 			// Right after a wall jump the input is ignored: keep pushing away from the wall so the jump keeps its push.
-			AddMovementInput(FVector::ForwardVector, WallJumpDirection);
+			AddMovementInput(LaneRight, WallJumpDirection);
 			FacingDirection = WallJumpDirection;
 		}
 		else if (MoveDirection != 0.f)
 		{
 			// The move direction switches at once; only the model's turn is interpolated.
-			AddMovementInput(FVector::ForwardVector, MoveDirection);
+			AddMovementInput(LaneRight, MoveDirection);
 			FacingDirection = MoveDirection;
 		}
 
@@ -686,17 +761,130 @@ void AMockCharacter::Tick(float DeltaSeconds)
 
 void AMockCharacter::UpdateFacing(float DeltaSeconds)
 {
-	// +X = 0, -X = 180. Staying inside [0, 180] means every turn passes +90 (facing the camera at +Y).
+	// Relative to the lane: screen right = 0, screen left = 180. Staying inside [0, 180] means every turn passes +90 (facing the camera).
 	const float TargetYaw = FacingDirection > 0.f ? 0.f : 180.f;
 	const float TurnSpeed = 180.f / FMath::Max(TurnDuration, KINDA_SMALL_NUMBER);
 	CurrentYaw = FMath::FInterpConstantTo(CurrentYaw, TargetYaw, DeltaSeconds, TurnSpeed);
-	SetActorRotation(FRotator(0.f, CurrentYaw, 0.f));
+	SetActorRotation(FRotator(0.f, LaneYaw + CurrentYaw, 0.f));
+}
+
+void AMockCharacter::SetLane(float Yaw, const FVector& PlanePoint)
+{
+	LaneYaw = FRotator::NormalizeAxis(Yaw);
+	LaneRight = FRotator(0.f, LaneYaw, 0.f).Vector().GetSafeNormal2D();
+
+	// The plane holds the lane's right and up; its normal points to the camera side (Up x Right).
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	Move->SetPlaneConstraintNormal(FVector::CrossProduct(FVector::UpVector, LaneRight));
+	Move->SetPlaneConstraintOrigin(FVector(PlanePoint.X, PlanePoint.Y, 0.f));
+	Move->SetPlaneConstraintEnabled(true);
+}
+
+float AMockCharacter::GetCornerTurnAlpha() const
+{
+	const float Linear = FMath::Clamp(CornerTurnElapsed / FMath::Max(CornerTurnTime, KINDA_SMALL_NUMBER), 0.f, 1.f);
+	return FMath::InterpEaseInOut(0.f, 1.f, Linear, 2.f);
+}
+
+float AMockCharacter::GetViewLaneYaw() const
+{
+	if (!bTurningCorner)
+	{
+		return LaneYaw;
+	}
+	return TurnFromLaneYaw + FMath::FindDeltaAngleDegrees(TurnFromLaneYaw, TurnToLaneYaw) * GetCornerTurnAlpha();
+}
+
+bool AMockCharacter::TryTurnAtCorner()
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bTurningCorner || bDashing || !Move->IsMovingOnGround())
+	{
+		return false;
+	}
+
+	const FVector Location = GetActorLocation();
+	for (TActorIterator<ARouteCorner> It(GetWorld()); It; ++It)
+	{
+		if (!It->ContainsPoint(Location))
+		{
+			continue;
+		}
+
+		// The corner joins two lanes. On the "in" lane it is the right end, so the route goes on to the right of the "out" lane;
+		// coming back from the "out" lane, the route goes on to the left of the "in" lane.
+		float ToLaneYaw = 0.f;
+		float ToFacing = 1.f;
+		if (FMath::Abs(FMath::FindDeltaAngleDegrees(LaneYaw, It->GetInLaneYaw())) < 1.f)
+		{
+			ToLaneYaw = It->GetOutLaneYaw();
+			ToFacing = 1.f;
+		}
+		else if (FMath::Abs(FMath::FindDeltaAngleDegrees(LaneYaw, It->GetOutLaneYaw())) < 1.f)
+		{
+			ToLaneYaw = It->GetInLaneYaw();
+			ToFacing = -1.f;
+		}
+		else
+		{
+			// This corner does not touch the lane we are on.
+			continue;
+		}
+
+		bTurningCorner = true;
+		CornerTurnElapsed = 0.f;
+		TurnFromLaneYaw = LaneYaw;
+		TurnToLaneYaw = FRotator::NormalizeAxis(ToLaneYaw);
+		TurnFromLocation = Location;
+		const FVector Pivot = It->GetPivot();
+		TurnToLocation = FVector(Pivot.X, Pivot.Y, Location.Z);
+		TurnFromModelYaw = GetActorRotation().Yaw;
+		TurnModelYawDelta = FMath::FindDeltaAngleDegrees(TurnFromModelYaw, TurnToLaneYaw + (ToFacing > 0.f ? 0.f : 180.f));
+		TurnToFacing = ToFacing;
+
+		// Free the plane for the short walk to the pivot; the new lane's plane is set when the turn ends.
+		Move->SetPlaneConstraintEnabled(false);
+		Move->StopMovementImmediately();
+
+		// Nothing carried through the turn.
+		JumpBufferTimer = 0.f;
+		DashBufferTimer = 0.f;
+		CoyoteTimer = 0.f;
+		LookDirection = 0.f;
+		LookHeldTime = 0.f;
+		return true;
+	}
+	return false;
+}
+
+void AMockCharacter::UpdateCornerTurn(float DeltaSeconds)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	CornerTurnElapsed += DeltaSeconds;
+	const float Alpha = GetCornerTurnAlpha();
+
+	// Walk to the pivot (X, Y only) and turn the model 90 degrees, both eased.
+	FVector Wanted = FMath::Lerp(TurnFromLocation, TurnToLocation, Alpha);
+	Wanted.Z = GetActorLocation().Z;
+	Move->Velocity.X = 0.f;
+	Move->Velocity.Y = 0.f;
+	SetActorLocation(Wanted, true);
+	SetActorRotation(FRotator(0.f, TurnFromModelYaw + TurnModelYawDelta * Alpha, 0.f));
+
+	if (CornerTurnElapsed >= CornerTurnTime)
+	{
+		bTurningCorner = false;
+		SetLane(TurnToLaneYaw, TurnToLocation);
+		FacingDirection = TurnToFacing;
+		CurrentYaw = FacingDirection > 0.f ? 0.f : 180.f;
+		SetActorRotation(FRotator(0.f, LaneYaw + CurrentYaw, 0.f));
+	}
 }
 
 void AMockCharacter::UpdateLook(float DeltaSeconds)
 {
-	// Look up/down only while standing on the ground: no horizontal input, no dash, not taking off.
-	const bool bCanLook = MoveState == EMoveState::Grounded && MoveDirection == 0.f && !bDashing;
+	// Look up/down only while standing on the ground: no horizontal input, no dash, no corner turn, not taking off.
+	const bool bCanLook = MoveState == EMoveState::Grounded && MoveDirection == 0.f && !bDashing && !bTurningCorner;
 	const float NewDirection = bCanLook && FMath::Abs(LookInputRaw) > LookInputThreshold ? FMath::Sign(LookInputRaw) : 0.f;
 
 	LookHeldTime = NewDirection != 0.f && NewDirection == LookDirection ? LookHeldTime + DeltaSeconds : 0.f;
